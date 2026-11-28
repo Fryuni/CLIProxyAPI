@@ -31,4 +31,4 @@ Under ADR-0004's test policy, fork CI exposes two new upstream flakes. `TestAISt
 
 ## Evidence
 
-On the merged tree, `go build ./...`, `go vet` of the conflicted packages, and `go test ./...` pass; the first fork CI run hit the flake above. The AI Studio flake failed 8 of 50 runs on clean upstream and 9 of 50 on the merged tree. The gitstore flake failed 3 of 40 runs on each.
+On the merged tree, `go build ./...`, `go vet` of the conflicted packages, and `go test ./...` pass. Fork CI hit the AI Studio flake on its first run, the WebSocket flake from ADR-0033 on its second, and the gitstore flake on a later one. The AI Studio flake failed 8 of 50 runs on clean upstream and 9 of 50 on the merged tree. The gitstore flake failed 3 of 40 runs on each.
