@@ -373,11 +373,15 @@ func (s *Service) registerModelRefreshCallback() {
 
 		if providerSet["antigravity"] {
 			// Fork (ADR-0036): the built-in group aliases follow the refreshed catalog.
-			s.cfgMu.RLock()
-			cfg := s.cfg
-			s.cfgMu.RUnlock()
-			if cfg != nil {
+			// A config reload stores its config before publishing its aliases, so
+			// republish until the config read here is still the current one.
+			for cfg := s.currentConfig(); cfg != nil; {
 				s.coreManager.SetOAuthModelAlias(cfg.OAuthModelAlias)
+				latest := s.currentConfig()
+				if latest == cfg {
+					break
+				}
+				cfg = latest
 			}
 		}
 
