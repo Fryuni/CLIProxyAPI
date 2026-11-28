@@ -9,11 +9,12 @@ This merge brings 319 upstream commits (310 excluding merges), from `f5c5681a` t
 - its CI ([ADR-0004](0004-minimal-fork-ci.md)). Upstream's modified `pr-test-build.yml` stays deleted.
 - its HTTP 500 retry-round behavior ([ADR-0005](0005-request-scoped-http-500-retry-rounds.md), [ADR-0006](0006-closed-network-errors-are-transport-failures.md), [ADR-0007](0007-select-prepared-candidates-for-delegated-strategies.md))
 - its quota cache ([ADR-0023](0023-serve-plugin-quotas-from-a-background-refreshed-cache.md))
+- bare names for Antigravity grouped models ([ADR-0036](0036-publish-antigravity-grouped-models-under-bare-names.md)), rebuilt on upstream's routing
 
 Everything else is upstream's, following [ADR-0003](0003-minimize-fork-divergence.md). Upstream now implements two fork features, so the fork drops its own implementations:
 
 - **GitHub Copilot ([ADR-0032](0032-serve-github-copilot-subscriptions-natively.md)):** upstream `7ae771fc` and later commits add a native `copilot` provider. Its `internal/auth/copilot` package occupies the same directory as the fork's. The fork removes its `github-copilot` provider and returns every file the provider touched to upstream's version. Existing `github-copilot` credentials must log in again with `--copilot-login`.
-- **Antigravity grouped models ([ADR-0034](0034-unify-antigravity-grouped-models-by-reasoning-effort.md)):** upstream `2f86992c` routes each grouped model by its requested thinking level. Every file touched by the fork's version returns to upstream's version, including the five conflicted Antigravity executor files, `payload_finalizer.go`, both `antigravity_models.go` files, and `service_models.go`. Upstream publishes suffixed catalog IDs instead of the fork's bare group IDs.
+- **Antigravity grouped models ([ADR-0034](0034-unify-antigravity-grouped-models-by-reasoning-effort.md)):** upstream `2f86992c` routes each grouped model by its requested thinking level. Every file touched by the fork's version returns to upstream's version, including the five conflicted Antigravity executor files, `payload_finalizer.go`, both `antigravity_models.go` files, and `service_models.go`. Upstream publishes suffixed catalog IDs instead of the fork's bare group IDs, so [ADR-0036](0036-publish-antigravity-grouped-models-under-bare-names.md) keeps the bare IDs as built-in aliases.
 
 Both ADRs are superseded and carry upstream implementation notes. Before the two features, the files they touched carried no other fork delta: each one matches upstream at the fork's previous base.
 

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"maps"
 	"strings"
 
 	"github.com/MoeForge/moego/json"
@@ -84,7 +85,11 @@ func (m *Manager) SetOAuthModelAlias(aliases map[string][]internalconfig.OAuthMo
 	if m == nil {
 		return
 	}
-	table := compileOAuthModelAliasTable(aliases)
+	// Fork (ADR-0036): bare Antigravity group names resolve as built-in aliases.
+	withGroups := make(map[string][]internalconfig.OAuthModelAlias, len(aliases)+1)
+	maps.Copy(withGroups, aliases)
+	withGroups[antigravityAliasChannel] = WithAntigravityGroupAliases(antigravityAliasChannel, aliases[antigravityAliasChannel])
+	table := compileOAuthModelAliasTable(withGroups)
 	// atomic.Value requires non-nil store values.
 	if table == nil {
 		table = &oauthModelAliasTable{}

@@ -371,6 +371,16 @@ func (s *Service) registerModelRefreshCallback() {
 			}
 		}
 
+		if providerSet["antigravity"] {
+			// Fork (ADR-0036): the built-in group aliases follow the refreshed catalog.
+			s.cfgMu.RLock()
+			cfg := s.cfg
+			s.cfgMu.RUnlock()
+			if cfg != nil {
+				s.coreManager.SetOAuthModelAlias(cfg.OAuthModelAlias)
+			}
+		}
+
 		auths := s.coreManager.List()
 		refreshed := 0
 		var refreshedMu sync.Mutex

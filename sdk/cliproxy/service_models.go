@@ -1316,7 +1316,8 @@ func applyOAuthModelAliasForAuth(cfg *config.Config, provider, authKind string, 
 	if channel == "" {
 		return models
 	}
-	aliases := oauthModelAliasesForAuth(cfg, channel, attributes)
+	// Fork (ADR-0036): publish Antigravity grouped models under their bare names.
+	aliases := coreauth.WithAntigravityGroupAliases(channel, oauthModelAliasesForAuth(cfg, channel, attributes))
 	if len(aliases) == 0 {
 		return models
 	}
