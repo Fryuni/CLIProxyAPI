@@ -29,6 +29,10 @@ Upstream `ad8bdd3f` bounds the request-logging zstd decoder (see [ADR-0009](0009
 
 Automated review of the merged upstream diff found one upstream defect. It is recorded as a local ticket without patching upstream code: the Antigravity stream assembler keeps the first chunk's root-level usage metadata and ignores later totals ([ticket](../../.scratch/antigravity-root-usage-metadata/issues/01-refresh-root-usage-per-chunk.md)).
 
+## Upstream implementation notes
+
+Upstream `bdf40d52`, merged by [ADR-0037](0037-sync-upstream-720de54a.md), implements the intended fix of the [root-usage ticket](../../.scratch/antigravity-root-usage-metadata/issues/01-refresh-root-usage-per-chunk.md). A chunk without nested usage now takes its own root-level `usageMetadata`, so later totals replace earlier ones. That ticket is resolved.
+
 ## Evidence
 
 On the merged tree, `go build ./...`, `go vet ./...`, and `go test ./...` pass. `go test -race` passes for `sdk/cliproxy/auth`, `internal/home`, and `internal/store`. `TestClusterBalanceBlockedRPCDoesNotDelayHeartbeatExpiry` passes 20 of 20 runs with upstream's implementation.

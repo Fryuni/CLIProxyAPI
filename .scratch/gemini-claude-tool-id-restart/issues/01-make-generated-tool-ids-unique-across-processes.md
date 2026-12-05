@@ -1,6 +1,6 @@
 # Make generated Gemini tool-use IDs unique across processes
 
-Status: needs-triage
+Status: resolved
 Type: task
 
 ## Context
@@ -22,3 +22,5 @@ A regression test resets the counter, as a restart would, and shows that a new I
 ## Comments
 
 Reported by Codex review on PR #13 at `internal/translator/gemini/claude/gemini_claude_response.go:557`. The fork's runtime is unchanged.
+
+Resolved by upstream `e673c3e9` (building on `3bb0986e`), merged by [ADR-0037](../../../docs/adr/0037-sync-upstream-720de54a.md). `nextGeminiClaudeFallbackToolUseID` produces `<tool>-<UnixNano>_<counter>`, the Antigravity form, and `resolveGeminiClaudeToolUseID` keeps upstream `functionCall.id` values. Upstream did not add the counter-reset regression test.

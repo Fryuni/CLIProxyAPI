@@ -27,6 +27,12 @@ Under ADR-0004's test policy, fork CI exposes one new upstream flake. `TestRespo
 
 Automated review flagged two upstream changes in files the fork does not change, both from `99a1c1ca`. The post-refresh Antigravity credit query now runs under a response deadline, which `AGENTS.md` forbids after credential acquisition. It is recorded as a [local ticket](../../.scratch/antigravity-credits-refresh-deadline/issues/01-drop-response-deadline-on-post-refresh-credits.md) without patching the runtime. Its shared-refresh regression test orders its goroutines with a sleep, but it has not failed in fork CI, so it is declined, not recorded, as in [ADR-0031](0031-sync-upstream-1aaf56bc.md).
 
+## Upstream implementation notes
+
+Upstream `e740a337`, merged by [ADR-0037](0037-sync-upstream-720de54a.md), implements the intended fix of the [post-commit 429 ticket](../../.scratch/responses-websocket-post-commit-429-close/issues/01-write-post-commit-429-before-closing.md). Terminal WebSocket closes wait for an in-flight data write, so the 429 frame is written before the socket closes. That ticket is resolved.
+
+Upstream `b90c5a58`, merged by [ADR-0037](0037-sync-upstream-720de54a.md), partly addresses the [credits deadline ticket](../../.scratch/antigravity-credits-refresh-deadline/issues/01-drop-response-deadline-on-post-refresh-credits.md). A newer refresh cancels an older one, and the v1alpha probe runs without a deadline. The v1internal `loadCodeAssist` query still has one, so that ticket stays open.
+
 ## Evidence
 
 On the merged tree, `go build ./...`, `go vet` of the conflicted packages, and `go test ./...` pass; one earlier full run hit the WebSocket flake below. The new WebSocket flake failed 41 of 400 runs on clean upstream and 55 of 400 on the merged tree under twelve busy CPU loops, and passed 200 of 200 on each without load.
