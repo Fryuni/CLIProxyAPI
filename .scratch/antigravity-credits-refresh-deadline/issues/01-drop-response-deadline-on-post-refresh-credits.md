@@ -18,3 +18,5 @@ Keep lifecycle cancellation only, and release the stalled task some other way. F
 ## Acceptance criteria
 
 A post-refresh credit query whose response arrives after `antigravityCreditsHintRefreshTimeout` still publishes its balance. Upstream's stalled-task regression test still shows a later refresh is not blocked by the stalled one.
+
+Upstream sync `720de54a` ([ADR-0037](../../../docs/adr/0037-sync-upstream-720de54a.md)): upstream `b90c5a58` gives `queueAntigravityCreditsRefresh` a cancel-only task context, lets a newer refresh cancel an older one, and runs the v1alpha probe without a deadline. On the plain v1internal path with `timeout == 0`, `refreshCtx` is still `context.WithTimeout(taskCtx, antigravityCreditsHintRefreshTimeout)`, and `loadCodeAssist` runs under it. The ticket stays open for that path.

@@ -40,6 +40,8 @@ Upstream `8e8e8231`, merged by [ADR-0031](0031-sync-upstream-1aaf56bc.md), repai
 
 Upstream `b4410dd5`, merged by [ADR-0033](0033-sync-upstream-f5c5681a.md), implements the intended fix of the xAI WebSocket retry ticket: the send retry resends the already-finalized frame. The ticket is resolved.
 
+Upstream `59b8369b`, merged by [ADR-0037](0037-sync-upstream-720de54a.md), waits five seconds for the heartbeat test's resubscription. The fork takes upstream's test, and its heartbeat repair is no longer fork-only.
+
 ## Evidence
 
 On the merged tree, `go build ./...` and `go test ./...` pass. `go test -race` passes for `sdk/cliproxy/auth` and `internal/api/handlers/management`. The repaired WebSocket test passes 30 of 30 runs and the heartbeat test 60 of 60. `TestResponsesLateInterruptDoesNotPoisonNextCreate` passes 300 of 300. `go vet` reports one warning in upstream's `internal/pluginhost/host_test.go`, which is identical to upstream.

@@ -38,6 +38,8 @@ Upstream `9717e325`, merged with `dbb70621` and recorded by [ADR-0030](0030-sync
 
 Upstream `23e31fe2`, merged by [ADR-0031](0031-sync-upstream-1aaf56bc.md), repairs the three `TestCodexWebsockets_KeepalivePingDuringUpload_*` tests the same way: each fake server waits for the client's payload before it responds. The fork takes upstream's tests.
 
+Upstream `e673c3e9`, merged by [ADR-0037](0037-sync-upstream-720de54a.md), implements the intended fix of the [tool-ID ticket](../../.scratch/gemini-claude-tool-id-restart/issues/01-make-generated-tool-ids-unique-across-processes.md). Generated Gemini-to-Claude tool-use IDs now take the Antigravity form `<tool>-<UnixNano>_<counter>`, and upstream `functionCall.id` values are kept. That ticket is resolved.
+
 ## Evidence
 
 Upstream [`35af74f9`](https://github.com/router-for-me/CLIProxyAPI/commit/35af74f9), [`b946d54e`](https://github.com/router-for-me/CLIProxyAPI/commit/b946d54e), [`a19a8ecd`](https://github.com/router-for-me/CLIProxyAPI/commit/a19a8ecd), and [`1631875b`](https://github.com/router-for-me/CLIProxyAPI/commit/1631875b). Each new regression case fails under a temporary mutation: reusing a stale execution sequence for the retry dispatch, or removing the bypass's quota exclusion. The late-interrupt test failed 6 of 300 runs on clean `911f49cb` and 2 of 300 on clean `0d18d3b3`. The `Issue6559` test failed 2 of 100 runs on clean `911f49cb`; instrumented runs on the merged tree showed both causes in the ticket. The keepalive tests and the executor they exercise are identical to upstream. Holding the client for 50 ms after the pong reproduced the CI error every time, or the panic in the session variant. With the repair, the same delay passed 60 of 60 runs, and normal runs passed 300 of 300.

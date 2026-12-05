@@ -1,6 +1,6 @@
 # Write the post-commit 429 frame before the downstream socket closes
 
-Status: needs-triage
+Status: resolved
 Type: task
 
 ## Context
@@ -22,3 +22,5 @@ Under the same load, the test passes 400 of 400: the client always receives the 
 ## Comments
 
 Until this is fixed upstream or here, a failure of this test in fork CI is a known upstream flake, not a sync regression.
+
+Resolved by upstream `e740a337`, merged by [ADR-0037](../../../docs/adr/0037-sync-upstream-720de54a.md). `lockForTerminalWrite` in `sdk/api/handlers/openai/openai_responses_websocket.go` makes terminal closes wait for an in-flight data write instead of closing the socket under it. Under twelve busy CPU loops the test failed 17 of 200 runs at `dbe641f2` and 0 of 400 at `720de54a`.
