@@ -31,6 +31,14 @@ The first three tickets are resolved. Every other open ticket was checked agains
 
 Under ADR-0004's test policy, `TestInPlaceByteWritesAreReviewed` fails on every run on clean upstream. Upstream `901b3aa6` adds a second `copy` to `claude_credential_identity.go`, writing a SHA-256 digest into a local UUID array, without updating the test's list of reviewed writes. The write touches no JSON payload, so the fork records it in that list. The runtime is unchanged.
 
+Automated review of the merged upstream diff found three issues in upstream code. Each is recorded as a local ticket without patching the runtime:
+
+- `ExplicitRequestSessionID` accepts Gemini cache IDs as conversation identities, so conversations that share a cache can share routing state (`daecdc90`, [ticket](../../.scratch/explicit-session-cache-id/issues/01-exclude-gemini-cache-ids-from-explicit-sessions.md)).
+- A pinned request that fails mid-stream with a 502/503 can lose its credential's Retry-After while other credentials are available (`df35c451`, [ticket](../../.scratch/pinned-midstream-retry-after/issues/01-keep-retry-after-for-pinned-midstream-overload.md)).
+- Antigravity login hides the cause of project and eligibility failures without logging it (`bdf40d52`, [ticket](../../.scratch/antigravity-login-eligibility-logging/issues/01-log-login-project-failure-cause.md)).
+
+Review also flagged the 200 ms sleep that orders an upstream test in `antigravity_models_registration_test.go`. It has not failed in fork CI, so it is declined, not recorded, as in [ADR-0033](0033-sync-upstream-f5c5681a.md).
+
 ## Evidence
 
 On the merged tree, `go build ./...` and `go vet ./sdk/cliproxy/...` pass. `go test ./...` passes except `TestInPlaceByteWritesAreReviewed`, which fails identically on clean upstream and passes after the repair.
