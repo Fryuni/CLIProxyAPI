@@ -28,6 +28,11 @@ Upstream `ffe3be24` re-fetches the embedded Codex client catalog and adds `audio
 
 Upstream `8aaf875c` adds a `google-ultra` channel that publishes the bare `gemini-4-*` names. Copilot and Vertex already did, so a bare name can still rotate across providers, as before this sync.
 
+Automated review on the PR raised two findings in upstream code that the fork carries unchanged. Both are declined:
+
+- Meta's provider-wide pool sets `IdleConnTimeout` to 60 seconds (`d8981c87`, `3816fc97`). It only closes pooled connections that sit idle between requests, so it never limits an established request. The `AGENTS.md` timeout rule does not apply, and upstream chose the value to stay below the edge's 70-second close.
+- A new upstream compaction test fixture (`089e8a9d`) writes raw bytes with `ojson.SetBytes` instead of through an `*ojson.Doc`. It is test-only style with no runtime effect, so under ADR-0003 the test stays upstream's.
+
 ## Evidence
 
 On the merged tree with ADR-0039's patch, `go build ./...` and `go test ./...` pass. Before the test helper, `TestAntigravityCatalogThinkingVariantsInheritStaticWebSearch` failed on the merged tree and passed on clean upstream `60c4f9a7`.
