@@ -57,3 +57,13 @@ func TestAntigravityExcludedMemberHidesItsBareName(t *testing.T) {
 		}
 	}
 }
+
+// indexAntigravityGroupMembersByBareName lets upstream catalog tests find a
+// grouped member that the fork publishes under its bare name (ADR-0036).
+func indexAntigravityGroupMembersByBareName(byID map[string]*ModelInfo) {
+	for _, alias := range coreauth.WithAntigravityGroupAliases("antigravity", nil) {
+		if byID[alias.Name] == nil && byID[alias.Alias] != nil {
+			byID[alias.Name] = byID[alias.Alias]
+		}
+	}
+}

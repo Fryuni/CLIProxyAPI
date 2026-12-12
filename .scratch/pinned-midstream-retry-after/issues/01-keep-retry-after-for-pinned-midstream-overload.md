@@ -22,3 +22,5 @@ A pinned request that fails mid-stream with a 502/503 and a Retry-After, while a
 ## Comments
 
 Reported on PR #25 at `sdk/cliproxy/auth/conductor_selection.go:3964`. The function is identical to upstream `720de54a`. The fork's runtime is unchanged.
+
+Checked again at upstream `60c4f9a7` ([ADR-0038](../../../docs/adr/0038-sync-upstream-60c4f9a7.md)). The helper is unchanged. Upstream `187dc5e6f` also strips nested `error.headers` Retry-After values in `openai_responses_websocket_forward.go` when the pool decision is trusted, so on the WebSocket path a pinned client loses those values too.
