@@ -1550,7 +1550,7 @@ func TestAntigravityCatalogThinkingVariantsInheritStaticWebSearch(t *testing.T) 
 			for _, m := range models {
 				byID[m.ID] = m
 			}
-			indexAntigravityGroupMembersByBareName(byID)
+			aliasBareGroupModelsUnderMemberIDs(byID)
 			for _, id := range []string{"gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-neon-low", "gemini-4-neon-ultra-turbo"} {
 				m := byID[id]
 				if m == nil {
@@ -1582,7 +1582,7 @@ func TestAntigravityCatalogThinkingVariantsInheritStaticWebSearch(t *testing.T) 
 		for _, m := range models {
 			byID[m.ID] = m
 		}
-		indexAntigravityGroupMembersByBareName(byID)
+		aliasBareGroupModelsUnderMemberIDs(byID)
 		for _, id := range []string{"gemini-4-neon-xhigh", "gemini-4-neon-high"} {
 			m := byID[id]
 			if m == nil {

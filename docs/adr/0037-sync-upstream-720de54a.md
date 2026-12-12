@@ -39,6 +39,10 @@ Automated review of the merged upstream diff found three issues in upstream code
 
 Review also flagged the 200 ms sleep that orders an upstream test in `antigravity_models_registration_test.go`. It has not failed in fork CI, so it is declined, not recorded, as in [ADR-0033](0033-sync-upstream-f5c5681a.md).
 
+## Upstream implementation notes
+
+Upstream lists the second `copy` in `claude_credential_identity.go` in the no-copy invariant test itself as of `60c4f9a7`. [ADR-0038](0038-sync-upstream-60c4f9a7.md) takes upstream's entry and drops the fork's.
+
 ## Evidence
 
 On the merged tree, `go build ./...` and `go vet ./sdk/cliproxy/...` pass. `go test ./...` passes except `TestInPlaceByteWritesAreReviewed`, which fails identically on clean upstream and passes after the repair.
