@@ -2955,6 +2955,8 @@ func TestHostCanceledLoadDiscardsLateClientWithoutReplacingCurrentPlugin(t *test
 		secondStarted: make(chan struct{}),
 	}
 	h := NewForTest(loader)
+	cleanupDone := make(chan struct{})
+	h.loadCleanupDoneHook = func() { close(cleanupDone) }
 	cfg := &config.Config{Plugins: config.PluginsConfig{
 		Enabled: true,
 		Dir:     makePluginDir(t, "alpha"),
@@ -2989,10 +2991,7 @@ func TestHostCanceledLoadDiscardsLateClientWithoutReplacingCurrentPlugin(t *test
 	}
 
 	close(loader.firstRelease)
-	deadline := time.Now().Add(time.Second)
-	for first.shutdown.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	waitForHostTestSignal(t, cleanupDone, "canceled plugin load cleanup")
 	if got := first.shutdown.Load(); got != 1 {
 		t.Fatalf("late client shutdown calls = %d, want 1", got)
 	}
@@ -3012,6 +3011,8 @@ func TestHostCanceledBlockedLoadKeepsOneLoaderAndCleanupPerPlugin(t *testing.T) 
 		secondStarted: make(chan struct{}),
 	}
 	h := NewForTest(loader)
+	cleanupDone := make(chan struct{})
+	h.loadCleanupDoneHook = func() { close(cleanupDone) }
 	cfg := &config.Config{Plugins: config.PluginsConfig{
 		Enabled: true,
 		Dir:     makePluginDir(t, "alpha"),
@@ -3036,10 +3037,7 @@ func TestHostCanceledBlockedLoadKeepsOneLoaderAndCleanupPerPlugin(t *testing.T) 
 	}
 
 	close(loader.firstRelease)
-	deadline := time.Now().Add(time.Second)
-	for first.shutdown.Load() == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	waitForHostTestSignal(t, cleanupDone, "canceled plugin load cleanup")
 	if got := first.shutdown.Load(); got != 1 {
 		t.Fatalf("late client shutdown calls = %d, want one cleanup", got)
 	}

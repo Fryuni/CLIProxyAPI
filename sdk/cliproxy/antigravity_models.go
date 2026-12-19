@@ -3488,32 +3488,31 @@ func (s *Service) antigravityModelsAndCandidatesForHintsWithConfig(auth *coreaut
 	models = synthesizeAntigravityDeprecatedModelInfos(models, staticModels, hints, excluded...)
 	models = applyAntigravityFetchedModelCapabilities(models, hints)
 	models = applyExcludedModels(models, excluded)
+	nativeCount := len(models)
 	models = synthesizeAntigravityBareGeminiFamilyModels(models, hints, excluded, reservedAliases)
-	aliases := oauthModelAliasesForAuth(cfg, "antigravity", auth.Attributes)
-	allAliases := coreauth.WithAntigravityGroupAliases("antigravity", aliases)
-	if len(hints.ModelIDs) != 0 {
-		// Native Gemini families already reflect account exclusions and level limits.
-		builtins := slices.DeleteFunc(allAliases[len(aliases):], func(alias config.OAuthModelAlias) bool {
-			return antigravitycatalog.IsBareGeminiFamilyID(alias.Alias)
-		})
-		allAliases = allAliases[:len(aliases)+len(builtins)]
-	}
-	models = applyOAuthModelAliasEntries(allAliases, models)
-	if len(hints.ModelIDs) != 0 {
-		families := make(map[string]bool)
-		for _, model := range models {
-			if model != nil && model.OAuthAlias == "" && antigravitycatalog.IsBareGeminiFamilyID(model.ID) {
-				families[model.ID] = true
+	// Only hide variants covered by a synthesized family. A real bare ID is independent.
+	covered := make(map[string]bool)
+	for _, family := range models[nativeCount:] {
+		if family.Thinking != nil {
+			for _, level := range family.Thinking.Levels {
+				covered[family.ID+"-"+level] = true
 			}
 		}
-		models = slices.DeleteFunc(models, func(model *ModelInfo) bool {
-			if model == nil || model.OAuthAlias != "" {
-				return false
-			}
-			family, level, ok := antigravitycatalog.BareGeminiFamilyID(model.ID)
-			return ok && level != "tiered" && families[family]
-		})
 	}
+	aliases := slices.Clone(oauthModelAliasesForAuth(cfg, "antigravity", auth.Attributes))
+	for _, alias := range coreauth.WithAntigravityGroupAliases("antigravity", nil) {
+		if _, reserved := reservedAliases[alias.Alias]; reserved {
+			continue
+		}
+		if len(hints.ModelIDs) != 0 && antigravitycatalog.IsBareGeminiFamilyID(alias.Alias) {
+			continue
+		}
+		aliases = append(aliases, alias)
+	}
+	models = applyOAuthModelAliasEntries(aliases, models)
+	models = slices.DeleteFunc(models, func(model *ModelInfo) bool {
+		return model != nil && model.OAuthAlias == "" && covered[normalizeAntigravityFetchedModelID(model.ID)]
+	})
 	models = s.appendPluginModels("antigravity", models, excluded)
 	models = applyOAuthSettingsForAuth(cfg, "antigravity", auth.AuthKind(), models)
 	return applyModelPrefixes(models, auth.Prefix, cfg.ForceModelPrefix), candidates

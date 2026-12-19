@@ -29,6 +29,10 @@ Under ADR-0004's test policy, fork CI exposes two new upstream flakes. `TestAISt
 
 `TestGitFastForwardPreflightsDirectoryConflictBeforeChangingConfig/directory_with_ignored_file` sometimes gets `encoding packfile: object not found` from go-git's in-process server when the store fetches from a local-path remote right after a native push. The cause inside go-git was not confirmed. It is recorded as a [local ticket](../../.scratch/gitstore-local-remote-fetch/issues/01-fetch-from-local-remote-after-native-push.md) without patching the runtime.
 
+## Upstream implementation notes
+
+Upstream `51c650ab` disables automatic Git maintenance on the test remote so a detached repack cannot race go-git's fetch. The ignored-file case passed 200 consecutive runs during ADR-0040.
+
 ## Evidence
 
 On the merged tree, `go build ./...`, `go vet` of the conflicted packages, and `go test ./...` pass. Fork CI hit the AI Studio flake on its first run, the WebSocket flake from ADR-0033 on its second, and the gitstore flake on a later one. The AI Studio flake failed 8 of 50 runs on clean upstream and 9 of 50 on the merged tree. The gitstore flake failed 3 of 40 runs on each.

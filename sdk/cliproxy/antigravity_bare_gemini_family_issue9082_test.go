@@ -100,7 +100,10 @@ func TestAntigravityBareGeminiFamilyRegistrationIssue9082(t *testing.T) {
 		t.Fatalf("gemini-5-future Thinking = %+v, want levels [low high]", future.Thinking)
 	}
 
-	for _, forbidden := range []string{"claude-opus-5-5", "gpt-oss-120b", "gemini-4-hydrogen-tiered", "gemini-3.1-flash"} {
+	if m := byID["claude-opus-5-5"]; m == nil || m.OAuthAliasSource != "claude-opus-5-5-high" {
+		t.Fatalf("Claude group must be a static alias, got %+v", m)
+	}
+	for _, forbidden := range []string{"claude-opus-5-5-high", "gpt-oss-120b", "gemini-4-hydrogen-tiered", "gemini-3.1-flash"} {
 		if byID[forbidden] != nil {
 			t.Fatalf("unexpectedly published bare model %q", forbidden)
 		}
@@ -638,7 +641,7 @@ func TestAntigravityBareGeminiFamilyReviewRegressionsIssue9082(t *testing.T) {
 		svc := &Service{cfg: &config.Config{}}
 		models, _ := svc.antigravityModelsAndCandidatesForHintsWithConfig(auth, antigravityModelCapabilityHints{}, &config.Config{})
 		for _, m := range models {
-			if m != nil && m.ID == "gemini-3.8-flash" {
+			if m != nil && m.ID == "gemini-3.8-flash" && m.OAuthAliasSource != "gemini-3.8-flash-high" {
 				t.Fatalf("bare family gemini-3.8-flash must not be synthesized without authoritative hints.ModelIDs")
 			}
 		}
