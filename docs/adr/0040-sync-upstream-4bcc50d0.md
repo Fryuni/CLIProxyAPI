@@ -15,3 +15,7 @@ Two upstream catalog assertions now distinguish a fallback alias from a synthesi
 Two plugin cancellation tests checked the shutdown count before the host released the load token. Under ADR-0004 they now wait on the existing cleanup hook. A temporary slow-shutdown fixture reproduced both failures on upstream and passed with the change. The tests passed 1,000 runs each. The known AI Studio stream cancellation race from [ADR-0035](0035-sync-upstream-dbe641f2.md) reproduced twice in 50 runs on clean upstream and stays tracked there. Upstream's Git test fixture repair passed 200 runs.
 
 The server build and `go test ./...` passed. Review found unchecked close errors in upstream test cleanups. These are test-only and remain upstream's under ADR-0003.
+
+PR review exposed two plugin example validation defects. The inventory now explicitly lists all groups even when Make exports a selected group, and legacy executor envelope tests use the same build constraint as their definitions. The simple C example includes `stdint.h` for `uint8_t` so the v2-only build works independently. The grouped v2 check passed for Go, C and Rust.
+
+The router example loses the terminal callback's HTTP status and retry delay after fallback. This is upstream example runtime behavior outside the fork's retry changes. Under ADRs 0003 and 0004, the [router ticket](../../.scratch/plugin-router-callback-status/issues/01-preserve-terminal-callback-errors.md) records the reproduction and intended fix. The first CI run failed on the already tracked AI Studio cancellation race.

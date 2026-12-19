@@ -13,7 +13,7 @@ def inventory():
         for path in ROOT.glob(pattern):
             expected.add('/'.join(path.relative_to(ROOT).parts[:2]))
     assert len(expected) == 52 and len({s.split('/')[0] for s in expected}) == 22
-    actual = subprocess.check_output(['make', '-s', 'list'], cwd=ROOT, text=True, env={k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MAKELEVEL")}).splitlines()
+    actual = subprocess.check_output(['make', '-s', 'list', 'GROUP=all'], cwd=ROOT, text=True, env={k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MAKELEVEL")}).splitlines()
     assert sorted(expected) == sorted(actual), (expected - set(actual), set(actual) - expected)
 
 
