@@ -1,6 +1,6 @@
 # Keep audio out of the embedded gpt-5.5 Codex client catalog entry
 
-Status: needs-triage
+Status: resolved
 Type: task
 
 ## Context
@@ -14,3 +14,7 @@ Upstream removes `audio` from the `gpt-5.5` entry again, or makes the catalog ge
 ## Acceptance criteria
 
 At upstream main, `go test -run TestEmbeddedCodexClientModelsCatalogOmitsAudioForGPT62SolAndGPT55 ./internal/registry/` passes. The fork then drops its patch and supersedes ADR-0039.
+
+## Comments
+
+Upstream `762ad7c3` removed the stale modality. ADR-0040 takes the upstream catalog and supersedes ADR-0039. No upstream report is needed.

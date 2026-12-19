@@ -18,6 +18,10 @@ A configured alias that reuses a bare name keeps its own target. `oauth-excluded
 
 Two behaviors differ from ADR-0034. A request without a reasoning effort runs the published member, so `gemini-4-neon` and `gemini-4-hydrogen` default to `xhigh` and the others to `high`. ADR-0034 preferred `high`. The bare name's levels are the registry's, not the account's.
 
+## Upstream implementation notes
+
+Upstream `99df9c6d`, merged by [ADR-0040](0040-sync-upstream-4bcc50d0.md), publishes bare Gemini families alongside variants and resolves them against the credential's catalog. Use its eligible levels, exclusions and default order (high first) whenever a catalog is available. The fork hides covered level variants from the public list and keeps native candidates for management. Claude groups and static catalogs without an account snapshot still need the built-in aliases. Resolve those from the credential's published route so a global alias cannot override native selection.
+
 ## Evidence
 
 `sdk/cliproxy/auth/antigravity_group_alias_test.go` and `sdk/cliproxy/antigravity_group_alias_test.go` cover the derived aliases, resolution through the conductor, the published catalog, and exclusion. On the merged tree, `go build ./...` and `go test ./...` pass.
