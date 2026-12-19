@@ -1,9 +1,11 @@
+//go:build !cpa_v2_only
+
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/MoeForge/moego/json"
 	"net/http"
 	"testing"
 )

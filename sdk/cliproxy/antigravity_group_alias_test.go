@@ -5,6 +5,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
+	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
@@ -58,12 +59,29 @@ func TestAntigravityExcludedMemberHidesItsBareName(t *testing.T) {
 	}
 }
 
-// aliasBareGroupModelsUnderMemberIDs also indexes each bare group model under
-// its member ID, so upstream catalog tests find members the fork renames (ADR-0036).
-func aliasBareGroupModelsUnderMemberIDs(byID map[string]*ModelInfo) {
-	for _, alias := range coreauth.WithAntigravityGroupAliases("antigravity", nil) {
-		if byID[alias.Name] == nil && byID[alias.Alias] != nil {
-			byID[alias.Name] = byID[alias.Alias]
-		}
+func TestAntigravityNativeFamilyKeepsAccountRouting(t *testing.T) {
+	auth := antigravityTestAuth(t.Name(), "http://127.0.0.1:1")
+	hints := antigravityModelCapabilityHints{
+		catalogModels: map[string]sdkauth.AntigravityCatalogModel{
+			"gemini-4-carbon": {}, "gemini-4-neon-low": {},
+		},
+		ModelIDs: map[string]struct{}{
+			"gemini-4-neon-xhigh": {}, "gemini-4-neon-low": {},
+			"gemini-4-carbon": {}, "gemini-4-carbon-high": {},
+		}}
+	models := (&Service{cfg: &config.Config{}}).antigravityModelsForHints(auth, hints)
+	reg := registry.GetGlobalRegistry()
+	reg.RegisterClient(auth.ID, auth.Provider, models)
+	t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
+	if !reg.ClientSupportsModel(auth.ID, "gemini-4-neon") || reg.ClientSupportsModel(auth.ID, "gemini-4-neon-xhigh") || reg.ClientSupportsModel(auth.ID, "gemini-4-neon-low") {
+		t.Fatalf("expected only the bare Gemini family, got %v", models)
+	}
+	if !reg.ClientSupportsModel(auth.ID, "gemini-4-carbon") || !reg.ClientSupportsModel(auth.ID, "gemini-4-carbon-high") {
+		t.Fatal("a real bare model must not hide an independent variant")
+	}
+	manager := coreauth.NewManager(nil, nil, nil)
+	manager.SetOAuthModelAlias(nil)
+	if got := manager.ResolveExecutionModel(auth, "gemini-4-neon(low)"); got != "gemini-4-neon(low)" {
+		t.Fatalf("native family rewritten before account-specific selection: %q", got)
 	}
 }

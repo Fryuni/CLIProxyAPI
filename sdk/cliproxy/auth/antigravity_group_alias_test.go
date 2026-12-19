@@ -38,7 +38,10 @@ func TestAntigravityGroupAliasesNameOnlyLevelSuffixedMembers(t *testing.T) {
 
 func TestBareAntigravityGroupNameResolvesToPublishedMember(t *testing.T) {
 	alias := antigravityGroupAliases()[0]
-	auth := &Auth{ID: "ag", Provider: "antigravity"}
+	auth := &Auth{ID: t.Name(), Provider: "antigravity"}
+	reg := registry.GetGlobalRegistry()
+	reg.RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: alias.Alias, OAuthAlias: alias.Alias, OAuthAliasSource: alias.Name}})
+	t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
 
 	manager := NewManager(nil, nil, nil)
 	manager.SetOAuthModelAlias(nil)

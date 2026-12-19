@@ -1,6 +1,6 @@
 # Fetch from a local remote fails intermittently right after a native push
 
-Status: needs-triage
+Status: resolved
 Type: task
 
 ## Context
@@ -26,3 +26,5 @@ The test passes on every run under `-count=200`.
 ## Comments
 
 Recorded from the fork CI failure on PR #24 (run `46159608168`). The fork's runtime is unchanged.
+
+Upstream `51c650ab` disabled automatic maintenance on the bare test remote. The ignored-file case passed with `-count=200` during ADR-0040. This verifies the fixture repair without changing production fetch behavior.

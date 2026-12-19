@@ -48,7 +48,7 @@ The retry branch's final tree `5ac127ac` exactly equals its main squash `0c7dd79
 - [ADR-0036: Publish Antigravity grouped models under bare names](0036-publish-antigravity-grouped-models-under-bare-names.md)
 - [ADR-0037: Sync upstream 720de54a while keeping the fork delta](0037-sync-upstream-720de54a.md)
 - [ADR-0038: Sync upstream 60c4f9a7 while keeping the fork delta](0038-sync-upstream-60c4f9a7.md)
-- [ADR-0039: Omit audio from the embedded gpt-5.5 Codex client catalog](0039-omit-audio-from-embedded-gpt-5-5-catalog.md)
+- [ADR-0040: Sync upstream 4bcc50d0 while keeping the fork delta](0040-sync-upstream-4bcc50d0.md)
 
 The runtime tree at the pinned fork main differs from its last shared upstream baseline only in CI, the retry/auth-selection changes and their tests, and the historical future-work document. The local tracker and ADR files are documentation additions made after that tree.
 
@@ -78,6 +78,7 @@ The October 4 reset in ADR-0003 took upstream's tree wholesale except CI, then r
 - [ADR-0027: Interrupt blocked Home rebalance RPCs at the socket](0027-interrupt-blocked-home-rebalance-rpcs.md), superseded by ADR-0029
 - [ADR-0032: Serve GitHub Copilot subscriptions as a native provider](0032-serve-github-copilot-subscriptions-natively.md), superseded by ADR-0035
 - [ADR-0034: Unify Antigravity grouped models by reasoning effort](0034-unify-antigravity-grouped-models-by-reasoning-effort.md), superseded by ADR-0035
+- [ADR-0039: Omit audio from the embedded gpt-5.5 Codex client catalog](0039-omit-audio-from-embedded-gpt-5-5-catalog.md) superseded by ADR-0040
 
 ## Main history: 37 commits
 

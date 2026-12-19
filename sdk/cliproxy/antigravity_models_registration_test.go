@@ -1545,12 +1545,11 @@ func TestAntigravityCatalogThinkingVariantsInheritStaticWebSearch(t *testing.T) 
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			models, _ := svc.antigravityModelsAndCandidatesForHintsWithConfig(auth, tc.build(), &config.Config{})
+			_, models := svc.antigravityModelsAndCandidatesForHintsWithConfig(auth, tc.build(), &config.Config{})
 			byID := make(map[string]*ModelInfo, len(models))
 			for _, m := range models {
 				byID[m.ID] = m
 			}
-			aliasBareGroupModelsUnderMemberIDs(byID)
 			for _, id := range []string{"gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-neon-low", "gemini-4-neon-ultra-turbo"} {
 				m := byID[id]
 				if m == nil {
@@ -1577,12 +1576,11 @@ func TestAntigravityCatalogThinkingVariantsInheritStaticWebSearch(t *testing.T) 
 			"gemini-4-neon-xhigh": false,
 			"gemini-4-neon-high":  false,
 		})
-		models, _ := svc.antigravityModelsAndCandidatesForHintsWithConfig(auth, h.clone(), &config.Config{})
+		_, models := svc.antigravityModelsAndCandidatesForHintsWithConfig(auth, h.clone(), &config.Config{})
 		byID := make(map[string]*ModelInfo, len(models))
 		for _, m := range models {
 			byID[m.ID] = m
 		}
-		aliasBareGroupModelsUnderMemberIDs(byID)
 		for _, id := range []string{"gemini-4-neon-xhigh", "gemini-4-neon-high"} {
 			m := byID[id]
 			if m == nil {
@@ -1599,7 +1597,7 @@ func TestAntigravityCatalogThinkingVariantsInheritStaticWebSearch(t *testing.T) 
 		hNeg.thinkingGroupWebSearch = extractAntigravityThinkingGroupWebSearch(map[string]map[string]int{
 			"gemini-4": {"neon-high": 262144},
 		})
-		modelsNeg, _ := svc.antigravityModelsAndCandidatesForHintsWithConfig(auth, hNeg, &config.Config{})
+		_, modelsNeg := svc.antigravityModelsAndCandidatesForHintsWithConfig(auth, hNeg, &config.Config{})
 		var negHigh *ModelInfo
 		for _, m := range modelsNeg {
 			if m.ID == "gemini-4-neon-high" {
@@ -1619,7 +1617,7 @@ func TestAntigravityCatalogThinkingVariantsInheritStaticWebSearch(t *testing.T) 
 			"gemini-4":      {"neon-high": 262144},
 			"gemini-4-neon": {"high": 262144},
 		})
-		modelsOverlap, _ := svc.antigravityModelsAndCandidatesForHintsWithConfig(auth, hOverlap, &config.Config{})
+		_, modelsOverlap := svc.antigravityModelsAndCandidatesForHintsWithConfig(auth, hOverlap, &config.Config{})
 		var overlapHigh *ModelInfo
 		for _, m := range modelsOverlap {
 			if m.ID == "gemini-4-neon-high" {
