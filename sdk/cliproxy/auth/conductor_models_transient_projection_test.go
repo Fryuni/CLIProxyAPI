@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -74,8 +75,8 @@ func TestManager_ClientModelProjection_TransientCooldownExpiresWithForkedAlias(t
 	}
 
 	listedDuring := openAIListedModelSet(reg.GetAvailableModels("openai"))
-	if listedDuring["grok-4.7"] || listedDuring["grok-4.7-cp"] {
-		t.Fatalf("expected grok-4.7 and grok-4.7-cp to be hidden during live transient cooldown, got %v", listedDuring)
+	if !listedDuring["grok-4.7"] || !listedDuring["grok-4.7-cp"] {
+		t.Fatalf("expected grok-4.7 and grok-4.7-cp to stay listed during live transient cooldown, got %v", listedDuring)
 	}
 	if !listedDuring["grok-4.6"] {
 		t.Fatalf("expected unaffected sibling grok-4.6 to remain listed, got %v", listedDuring)
@@ -217,6 +218,17 @@ func TestManager_ClientModelProjection_OpenEndedAuthGatesStayUnbounded(t *testin
 						Status:         StatusError,
 						StatusMessage:  "xai stream error: stream disconnected",
 						NextRetryAfter: transientUntil,
+					},
+				},
+			},
+		},
+		{
+			name: "disabled_model_under_credential_quota",
+			auth: &Auth{
+				ModelStates: map[string]*ModelState{
+					"grok-4.7": {
+						Quota:                 QuotaState{Exceeded: true, Reason: "credential_quota", NextRecoverAt: transientUntil},
+						credentialQuotaShadow: &ModelState{Status: StatusDisabled},
 					},
 				},
 			},
@@ -527,4 +539,188 @@ func TestManager_ClientModelProjection_CredentialQuotaPreservesLongerNonQuotaBlo
 			t.Fatalf("expected open-ended non-quota model error to keep SuspendReason=%q, got %q", "permanent_error", proj.SuspendReason)
 		}
 	})
+}
+
+func TestModelDiscoveryRejectsUnavailableOfferingsUntilRetry(t *testing.T) {
+	now := time.Now()
+	retry := now.Add(time.Hour)
+	m := NewManager(nil, nil, nil)
+	reg := registry.GetGlobalRegistry()
+	auth := &Auth{
+		ID:             t.Name(),
+		Provider:       "codex",
+		Status:         StatusError,
+		Unavailable:    true,
+		NextRetryAfter: retry,
+		Quota:          QuotaState{Exceeded: true, Reason: "quota", NextRecoverAt: now.Add(time.Minute)},
+	}
+	model := t.Name() + "-model"
+	reg.RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: model}})
+	t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
+	epoch := reg.ClientRegistrationEpoch(auth.ID)
+	for i, status := range []int{http.StatusUnauthorized, http.StatusNotFound, http.StatusServiceUnavailable} {
+		auth.LastError = &Error{HTTPStatus: status, Message: "upstream failure"}
+		proj := m.clientModelProjectionForAuth(auth, model, now)
+		if !reg.ApplyClientModelProjections(auth.ID, epoch, uint64(i+1), []registry.ClientModelProjection{proj}) {
+			t.Fatal("projection rejected")
+		}
+		if listed := openAIListedModelSet(reg.GetAvailableModels("openai"))[model]; listed != (status == http.StatusServiceUnavailable) {
+			t.Errorf("HTTP %d during cooldown, listed = %v", status, listed)
+		}
+	}
+}
+
+func TestModelDiscoveryPreservesRejectionsDuringQuota(t *testing.T) {
+	withQuotaCooldownEnabled(t)
+	m := NewManager(nil, nil, nil)
+	reg := registry.GetGlobalRegistry()
+	models := []string{"discovery-denied", "discovery-challenge", "discovery-unsupported", "discovery-billing", "discovery-sibling"}
+	auth := registerIssue7731Auth(t, m, t.Name(), "codex", "test-token", models)
+	retry := time.Minute
+	for i, failure := range []*Error{
+		{HTTPStatus: http.StatusForbidden, Message: "permission denied"},
+		{HTTPStatus: http.StatusForbidden, Message: "cloudflare challenge required"},
+		{HTTPStatus: http.StatusNotFound, Message: "model not supported"},
+		{HTTPStatus: http.StatusPaymentRequired, Message: "payment required"},
+	} {
+		m.MarkResult(t.Context(), Result{AuthID: auth.ID, Provider: auth.Provider, Model: models[i], Error: failure, RetryAfter: &retry})
+	}
+	check := func() {
+		t.Helper()
+		listed := openAIListedModelSet(reg.GetAvailableModels("openai"))
+		for _, model := range models {
+			want := model != "discovery-denied" && model != "discovery-unsupported"
+			if listed[model] != want {
+				t.Errorf("%s listed = %v", model, listed[model])
+			}
+		}
+	}
+	check()
+	before, _ := m.GetByID(auth.ID)
+	denied := "discovery-denied"
+	modelQuota := quotaResult(auth.ID, denied)
+	modelQuota.RetryAfter = new(time.Hour)
+	m.MarkResult(t.Context(), modelQuota)
+	check()
+	current, _ := m.GetByID(auth.ID)
+	rejectionEnd := before.ModelStates[denied].NextRetryAfter
+	quotaEnd := current.ModelStates[denied].Quota.NextRecoverAt
+	during := m.clientModelProjectionForAuth(current, denied, time.Now())
+	if !during.HiddenUntil.Equal(rejectionEnd) || !during.SuspendUntil.Equal(quotaEnd) || !quotaEnd.After(rejectionEnd) {
+		t.Fatalf("same-model quota lost rejection or retry deadline: %+v", during)
+	}
+	atRetry := m.clientModelProjectionForAuth(current, denied, rejectionEnd)
+	if !atRetry.HiddenUntil.IsZero() || !atRetry.SuspendUntil.Equal(quotaEnd) || atRetry.SuspendReason != "quota" {
+		t.Fatalf("expected only the model quota after rejection expires: %+v", atRetry)
+	}
+
+	quota := quotaResult(auth.ID, "discovery-sibling")
+	quota.CredentialScope = true
+	quota.RetryAfter = new(time.Hour)
+	m.MarkResult(t.Context(), quota)
+	check()
+	after, _ := m.GetByID(auth.ID)
+	model := "discovery-unsupported"
+	until := before.ModelStates[model].NextRetryAfter
+	if !after.Quota.NextRecoverAt.After(until) {
+		t.Fatal("expected credential quota to outlast model rejection")
+	}
+	proj := m.clientModelProjectionForAuth(after, model, time.Now())
+	if !proj.HiddenUntil.Equal(until) || !proj.SuspendUntil.Equal(after.Quota.NextRecoverAt) {
+		t.Fatalf("discovery and routing deadlines = %v, %v, want %v, %v", proj.HiddenUntil, proj.SuspendUntil, until, after.Quota.NextRecoverAt)
+	}
+	if blocked, _, _ := isAuthBlockedForModel(after, model, until); !blocked {
+		t.Fatal("routing resumed before credential quota recovery")
+	}
+}
+
+func checkModelDiscovery(t *testing.T, model string, listed bool, routable int) {
+	t.Helper()
+	reg := registry.GetGlobalRegistry()
+	if got := openAIListedModelSet(reg.GetAvailableModels("openai"))[model]; got != listed {
+		t.Errorf("listed = %v, want %v", got, listed)
+	}
+	if got := reg.GetModelCount(model); got != routable {
+		t.Errorf("routable clients = %d, want %d", got, routable)
+	}
+}
+
+func TestModelDiscoveryRejectionUsesOwnRetryAfter(t *testing.T) {
+	withQuotaCooldownEnabled(t)
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager(nil, nil, nil)
+		model := t.Name()
+		auth := registerIssue7731Auth(t, m, model, "codex", "test-token", []string{model})
+		fail := func(status int, message string, retry time.Duration) {
+			m.MarkResult(t.Context(), Result{
+				AuthID: auth.ID, Provider: auth.Provider, Model: model,
+				Error: &Error{HTTPStatus: status, Message: message}, RetryAfter: &retry,
+			})
+		}
+
+		fail(http.StatusServiceUnavailable, "temporary", 10*time.Minute)
+		checkModelDiscovery(t, model, true, 0)
+		fail(http.StatusNotFound, "model not supported", time.Minute)
+		checkModelDiscovery(t, model, false, 0)
+		fail(http.StatusTooManyRequests, "quota", time.Hour)
+		checkModelDiscovery(t, model, false, 0)
+		time.Sleep(time.Minute)
+		checkModelDiscovery(t, model, true, 0)
+		time.Sleep(59 * time.Minute)
+		checkModelDiscovery(t, model, true, 1)
+
+		// A later transient error must not erase a live rejection either.
+		fail(http.StatusNotFound, "model not supported", time.Minute)
+		fail(http.StatusServiceUnavailable, "temporary", 10*time.Minute)
+		checkModelDiscovery(t, model, false, 0)
+		time.Sleep(time.Minute)
+		checkModelDiscovery(t, model, true, 0)
+	})
+}
+
+func TestModelDiscoveryAfterPeerFailureMerge(t *testing.T) {
+	for _, rejectionFirst := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			model := t.Name()
+			report := func(status int, message string, retry time.Duration) *Auth {
+				node := &Auth{ID: model, Provider: "codex", Status: StatusActive}
+				ApplyCredentialFeedback(node, Result{
+					Model: model, ObservedAt: time.Now(), RetryAfter: &retry,
+					Error: &Error{HTTPStatus: status, Message: message},
+				}, time.Now(), CredentialResultPolicy{})
+				time.Sleep(time.Second)
+				return node
+			}
+			var shared, peer *Auth
+			if rejectionFirst {
+				shared = report(http.StatusNotFound, "model not supported", time.Minute)
+				peer = report(http.StatusServiceUnavailable, "temporary", 10*time.Minute)
+			} else {
+				shared = report(http.StatusServiceUnavailable, "temporary", 10*time.Minute)
+				peer = report(http.StatusNotFound, "model not supported", time.Minute)
+			}
+			retry, recoverAt := shared.ModelStates[model].NextRetryAfter, peer.ModelStates[model].NextRetryAfter
+			if !rejectionFirst {
+				retry, recoverAt = recoverAt, retry
+			}
+			if !MergeCredentialModelFeedback(shared, peer, time.Now(), false, false) {
+				t.Fatal("newer peer failure was ignored")
+			}
+			if shared.ModelStates[model].NonQuota.Error.HTTPStatus != peer.ModelStates[model].NonQuota.Error.HTTPStatus {
+				t.Fatal("merge lost the newer peer error")
+			}
+			reg := registry.GetGlobalRegistry()
+			reg.RegisterClient(shared.ID, shared.Provider, []*registry.ModelInfo{{ID: model}})
+			defer reg.UnregisterClient(shared.ID)
+			proj := NewManager(nil, nil, nil).clientModelProjectionForAuth(shared, model, time.Now())
+			if !reg.ApplyClientModelProjections(shared.ID, reg.ClientRegistrationEpoch(shared.ID), 1, []registry.ClientModelProjection{proj}) {
+				t.Fatal("peer projection rejected")
+			}
+			checkModelDiscovery(t, model, false, 0)
+			time.Sleep(time.Until(retry))
+			checkModelDiscovery(t, model, true, 0)
+			time.Sleep(time.Until(recoverAt))
+			checkModelDiscovery(t, model, true, 1)
+		})
+	}
 }

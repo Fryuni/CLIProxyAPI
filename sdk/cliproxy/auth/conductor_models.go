@@ -310,6 +310,43 @@ func (m *Manager) selectionModelKeyForAuth(auth *Auth, routeModel string) string
 	return canonicalModelKey(m.selectionModelForAuth(auth, routeModel))
 }
 
+// A rejected credential or unsupported model can have a retry deadline too.
+// Use the error classification before falling back to an upstream message.
+func registrySuspensionReason(message string, quota QuotaState, lastErr *Error, retry time.Time) string {
+	if !quota.coversRetry(retry) {
+		quota = QuotaState{}
+	}
+	if quota.Reason == "" && lastErr != nil {
+		if reason := cooldownErrorReason(lastErr); reason != "unknown" {
+			if reason == "payment_required" && statusCodeFromResult(lastErr) == http.StatusForbidden && !isCreditBalanceTooLowResultError(lastErr) {
+				return "forbidden"
+			}
+			return reason
+		}
+	}
+	return cooldownReason(message, quota, lastErr)
+}
+
+func modelRejectionDeadline(state *ModelState, reason string, now time.Time) time.Time {
+	if failure := state.NonQuota; failure != nil && !failure.RejectionUntil.IsZero() {
+		// An expired deadline overrides a rejection label retained by a longer cooldown.
+		if failure.RejectionUntil.After(now) || registry.IsModelRejection(reason) {
+			return failure.RejectionUntil
+		}
+		return time.Time{}
+	}
+	// Older snapshots only recorded the combined retry deadline.
+	if failure := state.NonQuota; failure != nil && state.nonQuotaCooldownUntil.After(now) {
+		if registry.IsModelRejection(registrySuspensionReason("", QuotaState{}, failure.Error, state.nonQuotaCooldownUntil)) {
+			return state.nonQuotaCooldownUntil
+		}
+	}
+	if state.NextRetryAfter.After(now) && registry.IsModelRejection(registrySuspensionReason(state.StatusMessage, state.Quota, state.LastError, state.NextRetryAfter)) {
+		return state.NextRetryAfter
+	}
+	return time.Time{}
+}
+
 func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, now time.Time) registry.ClientModelProjection {
 	targetModel := strings.TrimSpace(routeModel)
 	if targetModel == "" {
@@ -329,7 +366,11 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 
 	state := existingModelState(auth, targetKey)
 	authDisabled := auth.Disabled || auth.Status == StatusDisabled
-	stateDisabled := state != nil && state.Status == StatusDisabled
+	ownState := state
+	if state != nil && state.credentialQuotaShadow != nil {
+		ownState = state.credentialQuotaShadow
+	}
+	stateDisabled := state != nil && (state.Status == StatusDisabled || ownState.Status == StatusDisabled)
 	terminalUnauthorized := hasUnauthorizedAuthFailure(auth)
 	openEnded := authDisabled || stateDisabled || terminalUnauthorized
 	isSuspended := openEnded
@@ -403,18 +444,16 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 	}
 
 	var suspendReason string
-	var suspendUntil time.Time
+	var suspendUntil, hiddenUntil time.Time
 	if isSuspended {
 		switch {
 		case authDisabled || stateDisabled:
 			suspendReason = "disabled"
 		case terminalUnauthorized:
-			suspendReason = cooldownReason(auth.StatusMessage, QuotaState{}, auth.LastError)
-			if suspendReason == "" {
-				suspendReason = "unauthorized"
-			}
+			suspendReason = "unauthorized"
 		case stateSuspended:
-			suspendReason = cooldownReason(state.StatusMessage, state.Quota, state.LastError)
+			suspendReason = registrySuspensionReason(state.StatusMessage, state.Quota, state.LastError, stateUntil)
+			hiddenUntil = modelRejectionDeadline(ownState, suspendReason, now)
 			suspendUntil = stateUntil
 			credQuotaOpenEnded := credQuotaSuspended && credQuotaUntil.IsZero()
 			credQuotaDominates := false
@@ -443,7 +482,7 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 			}
 		}
 		if suspendReason == "" {
-			suspendReason = cooldownReason(auth.StatusMessage, auth.Quota, auth.LastError)
+			suspendReason = registrySuspensionReason(auth.StatusMessage, auth.Quota, auth.LastError, suspendUntil)
 		}
 	}
 	if openEnded || !isSuspended {
@@ -455,6 +494,7 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 		Suspended:     isSuspended,
 		SuspendReason: suspendReason,
 		SuspendUntil:  suspendUntil,
+		HiddenUntil:   hiddenUntil,
 		QuotaExceeded: isQuotaExceeded,
 	}
 }

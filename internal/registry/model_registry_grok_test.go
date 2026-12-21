@@ -57,12 +57,12 @@ func TestGetAvailableModelInfosHonorsQuotaAndSuspensionAvailability(t *testing.T
 			wantModelAvailable: true,
 		},
 		{
-			name:               "quota and non-quota suspensions are hidden",
+			name:               "manual suspension does not hide a different client on cooldown",
 			clientCount:        2,
 			quotaExceeded:      true,
 			quotaSuspended:     true,
 			manualSuspended:    true,
-			wantModelAvailable: false,
+			wantModelAvailable: true,
 		},
 	}
 

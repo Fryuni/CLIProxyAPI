@@ -4,15 +4,18 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 )
 
 // ModelFailureObservation retains the independent execution beneath a model
 // quota. In particular a later, longer forced 429 must not extend a forced 403.
 type ModelFailureObservation struct {
-	At         time.Time  `json:"at"`
-	ForceUntil time.Time  `json:"force_until,omitzero"`
-	Error      *Error     `json:"error,omitempty"`
-	Challenge  QuotaState `json:"challenge,omitzero"`
+	At             time.Time  `json:"at"`
+	ForceUntil     time.Time  `json:"force_until,omitzero"`
+	RejectionUntil time.Time  `json:"rejection_until,omitzero"`
+	Error          *Error     `json:"error,omitempty"`
+	Challenge      QuotaState `json:"challenge,omitzero"`
 }
 
 func (f *ModelFailureObservation) clone() *ModelFailureObservation {
@@ -32,19 +35,31 @@ func laterTime(a, b time.Time) time.Time {
 	return a
 }
 
-func newestFailure(a, b *ModelFailureObservation) *ModelFailureObservation {
+func mergeFailureObservations(a, b *ModelFailureObservation) *ModelFailureObservation {
 	if a == nil || (b != nil && b.At.After(a.At)) {
-		return b
+		a, b = b, a
 	}
-	return a
+	// A newer peer failure may have been recorded without seeing the rejection.
+	merged := a.clone()
+	if b != nil {
+		merged.RejectionUntil = laterTime(merged.RejectionUntil, b.RejectionUntil)
+	}
+	return merged
 }
 
 func (s *ModelState) recordNonQuotaFailure(at time.Time, force bool, deadline time.Time) {
 	f := &ModelFailureObservation{At: at, Error: cloneError(s.LastError)}
 	if s.NonQuota != nil {
 		f.ForceUntil = s.NonQuota.ForceUntil
+		if s.NonQuota.RejectionUntil.After(at) {
+			f.RejectionUntil = s.NonQuota.RejectionUntil
+		}
 	} else if !s.forceCooldownUntil.Equal(s.quotaForceCooldownUntil) {
 		f.ForceUntil = s.forceCooldownUntil
+	}
+	// Capture the rejection before routing combines overlapping cooldowns.
+	if registry.IsModelRejection(registrySuspensionReason(s.StatusMessage, QuotaState{}, f.Error, deadline)) {
+		f.RejectionUntil = laterTime(f.RejectionUntil, deadline)
 	}
 	if force {
 		f.ForceUntil = laterTime(f.ForceUntil, deadline)
@@ -343,5 +358,6 @@ func equalFailureObservation(a, b *ModelFailureObservation) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.At.Equal(b.At) && a.ForceUntil.Equal(b.ForceUntil) && cooldownErrorEqual(a.Error, b.Error) && cooldownQuotaEqual(a.Challenge, b.Challenge)
+	return a.At.Equal(b.At) && a.ForceUntil.Equal(b.ForceUntil) &&
+		a.RejectionUntil.Equal(b.RejectionUntil) && cooldownErrorEqual(a.Error, b.Error) && cooldownQuotaEqual(a.Challenge, b.Challenge)
 }

@@ -31,13 +31,39 @@ func TestAvailableModelsKeepsHealthyProviderDuringCredentialQuota(t *testing.T) 
 	}}) {
 		t.Fatal("failed to suspend the second provider")
 	}
-	if got := r.GetAvailableModels("openai"); len(got) != 0 {
-		t.Errorf("catalog should hide a model after both providers become unavailable: %v", got)
+	if got := r.GetAvailableModels("openai"); len(got) != 1 {
+		t.Errorf("catalog lost the only enabled provider during cooldown: %v", got)
 	}
-	if got := r.GetAvailableModelsByProvider("codex"); len(got) != 0 {
-		t.Errorf("provider catalog should hide a model after both providers become unavailable: %v", got)
+	if got := r.GetAvailableModelsByProvider("codex"); len(got) != 1 {
+		t.Errorf("provider catalog lost the only enabled provider during cooldown: %v", got)
 	}
 	if got := r.GetModelCount(model.ID); got != 0 {
 		t.Errorf("unavailable provider count = %d, want 0", got)
 	}
+}
+
+func TestSharedModelDiscoveryUsesOfferingClientMetadata(t *testing.T) {
+	r := newTestModelRegistry()
+	r.RegisterClient("cooling", "codex", []*ModelInfo{{ID: "shared", OwnedBy: "active"}})
+	r.RegisterClient("denied", "xai", []*ModelInfo{{
+		ID: "shared", OwnedBy: "denied", SupportsWebSearch: true, NativeCapabilities: testNativeCapabilities(new(true)),
+	}})
+	r.SuspendClientModel("cooling", "shared", "quota")
+	if models := r.GetAvailableModels("openai"); len(models) != 1 || models[0]["owned_by"] != "denied" {
+		t.Fatalf("expected latest registered owner before suspension, got %v", models)
+	}
+	check := func() {
+		t.Helper()
+		if models := r.GetAvailableModels("openai"); len(models) != 1 || models[0]["owned_by"] != "active" {
+			t.Errorf("unexpected discovery metadata: %v", models)
+		}
+		infos := r.GetAvailableModelInfos()
+		if len(infos) != 1 || infos[0].OwnedBy != "active" || infos[0].SupportsWebSearch || infos[0].NativeCapabilities != nil {
+			t.Error("discovery used metadata from an unavailable client")
+		}
+	}
+	r.SuspendClientModel("denied", "shared", "unauthorized")
+	check()
+	r.UnregisterClient("denied")
+	check()
 }

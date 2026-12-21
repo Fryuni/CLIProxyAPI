@@ -87,6 +87,12 @@ func CooldownSnapshotForAuth(auth *Auth, now time.Time) []CooldownView {
 	return views
 }
 
+// A shorter quota window must not label a longer non-quota retry timer.
+// Zero recovery times can occur in legacy quota state with only a retry time.
+func (q QuotaState) coversRetry(next time.Time) bool {
+	return q.Exceeded && (q.NextRecoverAt.IsZero() || !q.NextRecoverAt.Before(next))
+}
+
 func newCooldownView(scope, model string, next, now time.Time, quota QuotaState, statusMessage string, lastErr *Error) CooldownView {
 	remaining := next.Sub(now)
 	seconds := int64(remaining / time.Second)
@@ -97,9 +103,7 @@ func newCooldownView(scope, model string, next, now time.Time, quota QuotaState,
 		Scope: scope, ModelKey: model, Reason: "unknown",
 		RetryAt: next.UTC(), RemainingSeconds: seconds,
 	}
-	// A shorter quota window must not label a longer non-quota retry timer.
-	// Zero recovery times can occur in legacy quota state with only a retry time.
-	if quota.Exceeded && (quota.NextRecoverAt.IsZero() || !quota.NextRecoverAt.Before(next)) {
+	if quota.coversRetry(next) {
 		switch quota.Reason {
 		case "credential_quota", "quota":
 			view.Reason = quota.Reason

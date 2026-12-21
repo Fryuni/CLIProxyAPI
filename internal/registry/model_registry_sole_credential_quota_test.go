@@ -61,7 +61,7 @@ func TestCredentialQuotaKeepsSoleCredentialModelsListed(t *testing.T) {
 	}
 
 	// When a second credential is suspended for a non-quota reason, a sibling model
-	// with only credential_quota (no active 5-minute quota timestamp) must also be hidden.
+	// with only credential_quota (no active 5-minute quota timestamp) must stay listed.
 	r.RegisterClient("claude-api-backup", "claude", []*ModelInfo{
 		{ID: "claude-haiku-4-5", OwnedBy: "anthropic", Type: "claude"},
 	})
@@ -71,14 +71,10 @@ func TestCredentialQuotaKeepsSoleCredentialModelsListed(t *testing.T) {
 	}) {
 		t.Fatal("failed to apply the manual suspension to backup client")
 	}
-	for _, model := range r.GetAvailableModelsByProvider("claude") {
-		if model.ID == "claude-haiku-4-5" {
-			t.Error("a model with one credential_quota client and one manual-suspended client is still listed in provider catalog")
-		}
+	if !infoIDs(r.GetAvailableModelsByProvider("claude"))["claude-haiku-4-5"] {
+		t.Error("manual suspension of backup hid the provider's cooling model")
 	}
-	for _, model := range r.GetAvailableModels("claude") {
-		if id, _ := model["id"].(string); id == "claude-haiku-4-5" {
-			t.Error("a model with one credential_quota client and one manual-suspended client is still listed in /v1/models")
-		}
+	if !listedIDs(r.GetAvailableModels("claude"))["claude-haiku-4-5"] {
+		t.Error("manual suspension of backup hid the cooling model in /v1/models")
 	}
 }

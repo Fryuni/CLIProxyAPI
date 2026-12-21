@@ -401,3 +401,43 @@ func TestRegisterModelsForAuth_DevinSWE16SlowIncluded(t *testing.T) {
 		t.Errorf("DisplayName = %q, want 'SWE-1.6 Slow'", foundSlow.DisplayName)
 	}
 }
+
+func TestModelDiscoveryRequiresEnabledOffering(t *testing.T) {
+	s := &Service{cfg: &config.Config{OAuthExcludedModels: map[string][]string{
+		"gemini": {"gemini-2.5-flash*"},
+	}}}
+	r := GlobalModelRegistry()
+	kimi := &coreauth.Auth{ID: t.Name() + "-kimi", Provider: "kimi", Status: coreauth.StatusActive}
+	gemini := &coreauth.Auth{ID: t.Name() + "-gemini", Provider: "gemini", Status: coreauth.StatusActive}
+	for _, auth := range []*coreauth.Auth{kimi, gemini} {
+		t.Cleanup(func() { r.UnregisterClient(auth.ID) })
+		s.registerModelsForAuth(t.Context(), auth)
+	}
+	if _, found := openAIModelIDSet(r.GetAvailableModels("openai"))["kimi-k3.1-pro"]; !found {
+		t.Fatal("enabled Kimi offering missing")
+	}
+	kimi.Status = coreauth.StatusDisabled
+	s.registerModelsForAuth(t.Context(), kimi)
+	listed := openAIModelIDSet(r.GetAvailableModels("openai"))
+	for _, id := range []string{"kimi-k3.1-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"} {
+		if _, found := listed[id]; found {
+			t.Errorf("discovery listed disabled model %q", id)
+		}
+	}
+	if _, found := listed["gemini-2.5-pro"]; !found {
+		t.Error("wildcard hid unrelated Gemini offering")
+	}
+
+	// OpenRouter can independently offer the same names without a required prefix.
+	backup := t.Name() + "-openrouter"
+	t.Cleanup(func() { r.UnregisterClient(backup) })
+	r.RegisterClient(backup, "openrouter", applyModelPrefixes([]*ModelInfo{
+		{ID: "kimi-k3.1-pro"}, {ID: "gemini-2.5-flash"},
+	}, "openrouter", false))
+	listed = openAIModelIDSet(r.GetAvailableModels("openai"))
+	for _, id := range []string{"kimi-k3.1-pro", "openrouter/kimi-k3.1-pro", "gemini-2.5-flash", "openrouter/gemini-2.5-flash"} {
+		if _, found := listed[id]; !found {
+			t.Errorf("discovery omitted OpenRouter offering %q", id)
+		}
+	}
+}

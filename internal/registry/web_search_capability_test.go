@@ -89,6 +89,10 @@ func TestModelRegistryResponsesWebSearchCapabilityChecksEveryExactClientRoute(t 
 	assertCapability("team/alias", false, true)
 	assertCapability("upstream-capable", false, false)
 	assertCapability("missing-client-info", false, false)
+
+	reg.SuspendClientModel("codex-a", "shared", "quota")
+	reg.SuspendClientModel("codex-b", "shared", "unauthorized")
+	assertCapability("shared", true, true)
 }
 
 func TestNativeCapabilitiesCloneIsolationAndJSONVisibility(t *testing.T) {
