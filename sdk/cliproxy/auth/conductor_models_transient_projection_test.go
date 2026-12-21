@@ -74,8 +74,8 @@ func TestManager_ClientModelProjection_TransientCooldownExpiresWithForkedAlias(t
 	}
 
 	listedDuring := openAIListedModelSet(reg.GetAvailableModels("openai"))
-	if listedDuring["grok-4.7"] || listedDuring["grok-4.7-cp"] {
-		t.Fatalf("expected grok-4.7 and grok-4.7-cp to be hidden during live transient cooldown, got %v", listedDuring)
+	if !listedDuring["grok-4.7"] || !listedDuring["grok-4.7-cp"] {
+		t.Fatalf("expected grok-4.7 and grok-4.7-cp to stay listed during live transient cooldown, got %v", listedDuring)
 	}
 	if !listedDuring["grok-4.6"] {
 		t.Fatalf("expected unaffected sibling grok-4.6 to remain listed, got %v", listedDuring)
@@ -527,4 +527,27 @@ func TestManager_ClientModelProjection_CredentialQuotaPreservesLongerNonQuotaBlo
 			t.Fatalf("expected open-ended non-quota model error to keep SuspendReason=%q, got %q", "permanent_error", proj.SuspendReason)
 		}
 	})
+}
+
+func TestModelDiscoveryRejectsUnavailableOfferingsUntilRetry(t *testing.T) {
+	now := time.Now()
+	retry := now.Add(time.Hour)
+	m := NewManager(nil, nil, nil)
+	reg := registry.GetGlobalRegistry()
+	auth := &Auth{ID: t.Name(), Provider: "codex", Status: StatusError, Unavailable: true,
+		NextRetryAfter: retry}
+	model := t.Name() + "-model"
+	reg.RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: model}})
+	t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
+	epoch := reg.ClientRegistrationEpoch(auth.ID)
+	for i, status := range []int{http.StatusUnauthorized, http.StatusNotFound, http.StatusServiceUnavailable} {
+		auth.LastError = &Error{HTTPStatus: status, Message: "upstream failure"}
+		proj := m.clientModelProjectionForAuth(auth, model, now)
+		if !reg.ApplyClientModelProjections(auth.ID, epoch, uint64(i+1), []registry.ClientModelProjection{proj}) {
+			t.Fatal("projection rejected")
+		}
+		if listed := openAIListedModelSet(reg.GetAvailableModels("openai"))[model]; listed != (status == http.StatusServiceUnavailable) {
+			t.Errorf("HTTP %d during cooldown, listed = %v", status, listed)
+		}
+	}
 }

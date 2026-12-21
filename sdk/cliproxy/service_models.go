@@ -46,12 +46,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 	// not overwrite or remove the newer registration when it finishes last.
 	fence := newModelRegistrationFence(a, cfg)
 	s.cancelStaleAntigravityProbes(a.ID)
-	if a.Disabled {
-		if s != nil && s.coreManager != nil {
-			if current, ok := s.coreManager.GetByID(a.ID); ok && current != nil && !current.Disabled {
-				return false
-			}
-		}
+	if fence.disabled {
 		return s.unregisterModelsForAuthFenced(a, fence)
 	}
 	if s != nil && s.coreManager != nil {

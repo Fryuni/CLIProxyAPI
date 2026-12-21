@@ -48,18 +48,18 @@ func TestModelRegistry_TransientSuspendDeadline_AutoExpiresCacheAndAllViews(t *t
 		t.Fatal("expected initial projection to apply")
 	}
 
-	// During cooldown: grok-4.7 and grok-4.7-cp are hidden, grok-4.6 remains listed.
+	// Temporary failures affect scheduling only.
 	duringOpenAI := listedIDs(r.GetAvailableModels("openai"))
-	if duringOpenAI["grok-4.7"] || duringOpenAI["grok-4.7-cp"] || !duringOpenAI["grok-4.6"] {
+	if !duringOpenAI["grok-4.7"] || !duringOpenAI["grok-4.7-cp"] || !duringOpenAI["grok-4.6"] {
 		t.Fatalf("unexpected /v1/models set during transient cooldown: %v", duringOpenAI)
 	}
 	if cached := r.availableModelsCache["openai"]; !cached.expiresAt.Equal(deadline) {
 		t.Fatalf("availableModelsCache expiresAt = %v, want %v", cached.expiresAt, deadline)
 	}
-	if infos := infoIDs(r.GetAvailableModelInfos()); infos["grok-4.7"] || infos["grok-4.7-cp"] || !infos["grok-4.6"] {
+	if infos := infoIDs(r.GetAvailableModelInfos()); !infos["grok-4.7"] || !infos["grok-4.7-cp"] || !infos["grok-4.6"] {
 		t.Fatalf("unexpected GetAvailableModelInfos during transient cooldown: %v", infos)
 	}
-	if provInfos := infoIDs(r.GetAvailableModelsByProvider("xai")); provInfos["grok-4.7"] || provInfos["grok-4.7-cp"] || !provInfos["grok-4.6"] {
+	if provInfos := infoIDs(r.GetAvailableModelsByProvider("xai")); !provInfos["grok-4.7"] || !provInfos["grok-4.7-cp"] || !provInfos["grok-4.6"] {
 		t.Fatalf("unexpected GetAvailableModelsByProvider during transient cooldown: %v", provInfos)
 	}
 	if got := r.GetModelCount("grok-4.7"); got != 0 {
@@ -72,8 +72,8 @@ func TestModelRegistry_TransientSuspendDeadline_AutoExpiresCacheAndAllViews(t *t
 	// Still active 1ns before deadline.
 	mockNow = deadline.Add(-time.Nanosecond)
 	stillCooling := listedIDs(r.GetAvailableModels("openai"))
-	if stillCooling["grok-4.7"] || stillCooling["grok-4.7-cp"] {
-		t.Fatalf("models listed before deadline elapsed: %v", stillCooling)
+	if !stillCooling["grok-4.7"] || !stillCooling["grok-4.7-cp"] {
+		t.Fatalf("models missing before deadline elapsed: %v", stillCooling)
 	}
 
 	// Exact deadline instant with NO re-projection, NO request, and NO refresh.
@@ -179,8 +179,8 @@ func TestModelRegistry_ShortQuotaDeadlineRecoversWithDisabledBackup(t *testing.T
 		t.Fatal("disabled projection rejected")
 	}
 
-	if listedIDs(r.GetAvailableModels("openai"))["grok-4.7"] {
-		t.Fatal("expected model hidden while c1 is in 1m quota cooldown and c2 is disabled")
+	if !listedIDs(r.GetAvailableModels("openai"))["grok-4.7"] {
+		t.Fatal("expected model listed while c1 is in 1m quota cooldown and c2 is disabled")
 	}
 
 	// Advance past the 1m quota deadline (still within the default 5m modelQuotaExceededWindow).

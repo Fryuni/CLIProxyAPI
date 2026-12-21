@@ -31,11 +31,11 @@ func TestAvailableModelsKeepsHealthyProviderDuringCredentialQuota(t *testing.T) 
 	}}) {
 		t.Fatal("failed to suspend the second provider")
 	}
-	if got := r.GetAvailableModels("openai"); len(got) != 0 {
-		t.Errorf("catalog should hide a model after both providers become unavailable: %v", got)
+	if got := r.GetAvailableModels("openai"); len(got) != 1 {
+		t.Errorf("catalog lost the only enabled provider during cooldown: %v", got)
 	}
-	if got := r.GetAvailableModelsByProvider("codex"); len(got) != 0 {
-		t.Errorf("provider catalog should hide a model after both providers become unavailable: %v", got)
+	if got := r.GetAvailableModelsByProvider("codex"); len(got) != 1 {
+		t.Errorf("provider catalog lost the only enabled provider during cooldown: %v", got)
 	}
 	if got := r.GetModelCount(model.ID); got != 0 {
 		t.Errorf("unavailable provider count = %d, want 0", got)

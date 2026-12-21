@@ -1713,14 +1713,21 @@ func (r *ModelRegistry) GetAvailableModels(handlerType string) []map[string]any 
 	return models
 }
 
-// isQuotaSuspension reports whether a suspension is a quota cooldown. A model in a
-// quota cooldown stays listed: the limit is temporary, and a request meanwhile gets a
-// 429 with its retry time instead of an unknown model. A credential-wide quota
-// ("credential_quota") suspends every model of that credential, so it is a quota
-// cooldown too; counting it as another failure hides all of them when no other
-// credential serves them.
-func isQuotaSuspension(reason string) bool {
-	return strings.EqualFold(reason, "quota") || strings.EqualFold(reason, "credential_quota")
+// A cooldown limits scheduling, but the client still offers the model.
+// Open-ended suspensions such as disablement or lost authorization remove it.
+func clientOffersModel(registration *ModelRegistration, clientID string, now time.Time) (bool, time.Time) {
+	reason, deadline, active := clientSuspensionActive(registration, clientID, now)
+	if !active {
+		return true, deadline
+	}
+	switch strings.ToLower(reason) {
+	case "quota", "credential_quota":
+		return true, deadline
+	case "disabled", "unauthorized", "invalid_grant", "model_not_supported", "not_found":
+		return false, deadline
+	default:
+		return !deadline.IsZero(), deadline
+	}
 }
 
 func clientSuspensionActive(registration *ModelRegistration, clientID string, now time.Time) (string, time.Time, bool) {
@@ -1756,54 +1763,24 @@ func modelRegistrationAvailability(registration *ModelRegistration, now time.Tim
 		return false, time.Time{}
 	}
 
-	availableClients := registration.Count
-	expiredClients := 0
+	offeringClients := registration.Count
 	var expiresAt time.Time
 	for clientID, quotaTime := range registration.QuotaExceededClients {
 		recoveryAt, ok := clientQuotaRecoveryAt(registration, clientID, quotaTime)
-		if !ok {
-			continue
-		}
-		if now.Before(recoveryAt) {
-			expiredClients++
-			if expiresAt.IsZero() || recoveryAt.Before(expiresAt) {
-				expiresAt = recoveryAt
-			}
+		if ok && now.Before(recoveryAt) && (expiresAt.IsZero() || recoveryAt.Before(expiresAt)) {
+			expiresAt = recoveryAt
 		}
 	}
-
-	cooldownSuspended := 0
-	otherSuspended := 0
-	quotaAndSuspended := 0
-	if registration.SuspendedClients != nil {
-		for clientID := range registration.SuspendedClients {
-			reason, deadline, active := clientSuspensionActive(registration, clientID, now)
-			if !active {
-				continue
-			}
-			if !deadline.IsZero() && (expiresAt.IsZero() || deadline.Before(expiresAt)) {
-				expiresAt = deadline
-			}
-			if recoveryAt, ok := clientQuotaRecoveryAt(registration, clientID, registration.QuotaExceededClients[clientID]); ok && now.Before(recoveryAt) {
-				quotaAndSuspended++
-			}
-			if isQuotaSuspension(reason) {
-				cooldownSuspended++
-				continue
-			}
-			otherSuspended++
+	for clientID := range registration.SuspendedClients {
+		offers, deadline := clientOffersModel(registration, clientID, now)
+		if !offers {
+			offeringClients--
+		}
+		if !deadline.IsZero() && (expiresAt.IsZero() || deadline.Before(expiresAt)) {
+			expiresAt = deadline
 		}
 	}
-
-	// A quota cooldown can mark the same client both quota-exceeded and
-	// suspended. Count that unavailable client only once.
-	effectiveClients := availableClients - expiredClients - cooldownSuspended - otherSuspended + quotaAndSuspended
-	if effectiveClients < 0 {
-		effectiveClients = 0
-	}
-
-	available := effectiveClients > 0 || (availableClients > 0 && (expiredClients > 0 || cooldownSuspended > 0) && otherSuspended == 0)
-	return available, expiresAt
+	return offeringClients > 0, expiresAt
 }
 
 // GetAvailableModelInfos returns cloned metadata for all currently available models.
@@ -1901,11 +1878,11 @@ func (r *ModelRegistry) GetAvailableModelsByProvider(provider string) []*ModelIn
 	defer r.mutex.RUnlock()
 
 	type providerModel struct {
-		count             int
 		info              *ModelInfo
 		supportsWebSearch bool
 	}
 
+	now := r.now()
 	providerModels := make(map[string]*providerModel)
 
 	for clientID, clientProvider := range r.clientProviders {
@@ -1922,12 +1899,14 @@ func (r *ModelRegistry) GetAvailableModelsByProvider(provider string) []*ModelIn
 			if modelID == "" {
 				continue
 			}
+			if offers, _ := clientOffersModel(r.models[modelID], clientID, now); !offers {
+				continue
+			}
 			entry := providerModels[modelID]
 			if entry == nil {
 				entry = &providerModel{}
 				providerModels[modelID] = entry
 			}
-			entry.count++
 			if clientInfos != nil {
 				if info := clientInfos[modelID]; info != nil {
 					if entry.info == nil {
@@ -1945,83 +1924,23 @@ func (r *ModelRegistry) GetAvailableModelsByProvider(provider string) []*ModelIn
 		return nil
 	}
 
-	now := r.now()
 	result := make([]*ModelInfo, 0, len(providerModels))
-
 	for modelID, entry := range providerModels {
-		if entry == nil || entry.count <= 0 {
-			continue
-		}
-		registration, ok := r.models[modelID]
-
-		expiredClients := 0
-		cooldownSuspended := 0
-		otherSuspended := 0
-		quotaAndSuspended := 0
-		if ok && registration != nil {
-			if registration.QuotaExceededClients != nil {
-				for clientID, quotaTime := range registration.QuotaExceededClients {
-					if clientID == "" {
-						continue
-					}
-					if p, okProvider := r.clientProviders[clientID]; !okProvider || p != provider {
-						continue
-					}
-					if recoveryAt, okRecovery := clientQuotaRecoveryAt(registration, clientID, quotaTime); okRecovery && now.Before(recoveryAt) {
-						expiredClients++
-					}
-				}
-			}
-			if registration.SuspendedClients != nil {
-				for clientID := range registration.SuspendedClients {
-					if clientID == "" {
-						continue
-					}
-					if p, okProvider := r.clientProviders[clientID]; !okProvider || p != provider {
-						continue
-					}
-					reason, _, active := clientSuspensionActive(registration, clientID, now)
-					if !active {
-						continue
-					}
-					if recoveryAt, okRecovery := clientQuotaRecoveryAt(registration, clientID, registration.QuotaExceededClients[clientID]); okRecovery && now.Before(recoveryAt) {
-						quotaAndSuspended++
-					}
-					if isQuotaSuspension(reason) {
-						cooldownSuspended++
-						continue
-					}
-					otherSuspended++
-				}
+		info := entry.info
+		if registration := r.models[modelID]; info == nil && registration != nil {
+			info = registration.InfoByProvider[provider]
+			if info == nil {
+				info = registration.Info
 			}
 		}
-
-		availableClients := entry.count
-		effectiveClients := availableClients - expiredClients - cooldownSuspended - otherSuspended + quotaAndSuspended
-		if effectiveClients < 0 {
-			effectiveClients = 0
-		}
-
-		if effectiveClients > 0 || (availableClients > 0 && (expiredClients > 0 || cooldownSuspended > 0) && otherSuspended == 0) {
-			var cloned *ModelInfo
-			if entry.info != nil {
-				cloned = cloneModelInfo(entry.info)
-			} else if ok && registration != nil {
-				if registration.InfoByProvider != nil && registration.InfoByProvider[provider] != nil {
-					cloned = cloneModelInfo(registration.InfoByProvider[provider])
-				} else if registration.Info != nil {
-					cloned = cloneModelInfo(registration.Info)
-				}
+		if info != nil {
+			cloned := cloneModelInfo(info)
+			if entry.supportsWebSearch {
+				cloned.SupportsWebSearch = true
 			}
-			if cloned != nil {
-				if entry.supportsWebSearch {
-					cloned.SupportsWebSearch = true
-				}
-				result = append(result, cloned)
-			}
+			result = append(result, cloned)
 		}
 	}
-
 	return result
 }
 

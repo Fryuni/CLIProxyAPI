@@ -310,6 +310,17 @@ func (m *Manager) selectionModelKeyForAuth(auth *Auth, routeModel string) string
 	return canonicalModelKey(m.selectionModelForAuth(auth, routeModel))
 }
 
+// A rejected credential or unsupported model can have a retry deadline too.
+// Use the error classification before falling back to an upstream message.
+func registrySuspensionReason(message string, quota QuotaState, lastErr *Error) string {
+	if quota.Reason == "" && lastErr != nil {
+		if reason := cooldownErrorReason(lastErr); reason != "unknown" {
+			return reason
+		}
+	}
+	return cooldownReason(message, quota, lastErr)
+}
+
 func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, now time.Time) registry.ClientModelProjection {
 	targetModel := strings.TrimSpace(routeModel)
 	if targetModel == "" {
@@ -409,12 +420,9 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 		case authDisabled || stateDisabled:
 			suspendReason = "disabled"
 		case terminalUnauthorized:
-			suspendReason = cooldownReason(auth.StatusMessage, QuotaState{}, auth.LastError)
-			if suspendReason == "" {
-				suspendReason = "unauthorized"
-			}
+			suspendReason = "unauthorized"
 		case stateSuspended:
-			suspendReason = cooldownReason(state.StatusMessage, state.Quota, state.LastError)
+			suspendReason = registrySuspensionReason(state.StatusMessage, state.Quota, state.LastError)
 			suspendUntil = stateUntil
 			credQuotaOpenEnded := credQuotaSuspended && credQuotaUntil.IsZero()
 			credQuotaDominates := false
@@ -443,7 +451,7 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 			}
 		}
 		if suspendReason == "" {
-			suspendReason = cooldownReason(auth.StatusMessage, auth.Quota, auth.LastError)
+			suspendReason = registrySuspensionReason(auth.StatusMessage, auth.Quota, auth.LastError)
 		}
 	}
 	if openEnded || !isSuspended {
