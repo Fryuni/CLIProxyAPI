@@ -171,8 +171,9 @@ type ThinkingSupport struct {
 
 // ModelRegistration tracks a model's availability
 type ModelRegistration struct {
-	// Info contains the model metadata
-	Info *ModelInfo
+	// Info contains the last registered metadata with aggregate web search support.
+	Info         *ModelInfo
+	infoClientID string
 	// InfoByProvider maps provider identifiers to specific ModelInfo to support differing capabilities.
 	InfoByProvider map[string]*ModelInfo
 	// Count is the number of active clients that can provide this model
@@ -393,7 +394,7 @@ func boolPointer(value bool) *bool {
 }
 
 // GetResponsesWebSearchCapability resolves capability metadata across every
-// registered client route for the exact public model ID.
+// client still offering the exact public model ID.
 func (r *ModelRegistry) GetResponsesWebSearchCapability(modelID string) *bool {
 	modelID = strings.TrimSpace(modelID)
 	if r == nil || modelID == "" {
@@ -403,10 +404,14 @@ func (r *ModelRegistry) GetResponsesWebSearchCapability(modelID string) *bool {
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
 
+	now := r.now()
 	routes := make([]NativeCapabilityRoute, 0)
 	for clientID, modelIDs := range r.clientModels {
 		for _, registeredID := range modelIDs {
 			if strings.TrimSpace(registeredID) != modelID {
+				continue
+			}
+			if offers, _ := clientOffersModel(r.models[registeredID], clientID, now); !offers {
 				continue
 			}
 			var nativeCapabilities *NativeCapabilities
@@ -817,6 +822,7 @@ func (r *ModelRegistry) registerClientLocked(clientID, clientProvider string, mo
 		if reg, ok := r.models[id]; ok {
 			hasWebSearch := model.SupportsWebSearch || r.hasClientSupportingWebSearchLocked(id, "", clientID)
 			reg.Info = cloneModelInfo(model)
+			reg.infoClientID = clientID
 			reg.Info.SupportsWebSearch = hasWebSearch
 			if provider != "" {
 				if reg.InfoByProvider == nil {
@@ -883,15 +889,16 @@ func (r *ModelRegistry) registerClientLocked(clientID, clientProvider string, mo
 	misc.LogCredentialSeparator()
 }
 
-func (r *ModelRegistry) addModelRegistration(modelID, provider string, model *ModelInfo, now time.Time, excludeClientID string) {
+func (r *ModelRegistry) addModelRegistration(modelID, provider string, model *ModelInfo, now time.Time, clientID string) {
 	if model == nil || modelID == "" {
 		return
 	}
 	if existing, exists := r.models[modelID]; exists {
 		existing.Count++
 		existing.LastUpdated = now
-		hasWebSearch := model.SupportsWebSearch || r.hasClientSupportingWebSearchLocked(modelID, "", excludeClientID)
+		hasWebSearch := model.SupportsWebSearch || r.hasClientSupportingWebSearchLocked(modelID, "", clientID)
 		existing.Info = cloneModelInfo(model)
+		existing.infoClientID = clientID
 		existing.Info.SupportsWebSearch = hasWebSearch
 		if existing.SuspendedClients == nil {
 			existing.SuspendedClients = make(map[string]string)
@@ -907,7 +914,7 @@ func (r *ModelRegistry) addModelRegistration(modelID, provider string, model *Mo
 				existing.Providers = make(map[string]int)
 			}
 			existing.Providers[provider]++
-			hasProvWebSearch := model.SupportsWebSearch || r.hasClientSupportingWebSearchLocked(modelID, provider, excludeClientID)
+			hasProvWebSearch := model.SupportsWebSearch || r.hasClientSupportingWebSearchLocked(modelID, provider, clientID)
 			existing.InfoByProvider[provider] = cloneModelInfo(model)
 			existing.InfoByProvider[provider].SupportsWebSearch = hasProvWebSearch
 		}
@@ -916,6 +923,7 @@ func (r *ModelRegistry) addModelRegistration(modelID, provider string, model *Mo
 	}
 
 	registration := &ModelRegistration{
+		infoClientID:             clientID,
 		Info:                     cloneModelInfo(model),
 		InfoByProvider:           make(map[string]*ModelInfo),
 		Count:                    1,
@@ -1796,6 +1804,48 @@ func modelRegistrationAvailability(registration *ModelRegistration, now time.Tim
 	return offeringClients > 0, expiresAt
 }
 
+// Keep the last registered metadata while its client still offers the model.
+// Only look for a replacement when that client has left or lost access.
+func (r *ModelRegistry) availableModelInfoLocked(id string, reg *ModelRegistration, now time.Time) (*ModelInfo, time.Time) {
+	available, expiresAt := modelRegistrationAvailability(reg, now)
+	if !available {
+		return nil, expiresAt
+	}
+	info := r.clientModelInfos[reg.infoClientID][id]
+	if info != nil && (reg.Count == 1 || len(reg.SuspendedClients) == 0) {
+		return reg.Info, expiresAt
+	}
+	searchClients := r.webSearchClientCounts[id]
+	for clientID := range reg.SuspendedClients {
+		if offers, _ := clientOffersModel(reg, clientID, now); offers {
+			continue
+		}
+		if clientID == reg.infoClientID {
+			info = nil
+		}
+		if candidate := r.clientModelInfos[clientID][id]; candidate != nil && candidate.SupportsWebSearch {
+			searchClients--
+		}
+	}
+	if info == nil {
+		var selected string
+		for clientID, models := range r.clientModelInfos {
+			if models[id] == nil || (info != nil && clientID >= selected) {
+				continue
+			}
+			if offers, _ := clientOffersModel(reg, clientID, now); offers {
+				selected, info = clientID, models[id]
+			}
+		}
+	}
+	if info != nil && info.SupportsWebSearch != (searchClients > 0) {
+		merged := *info
+		merged.SupportsWebSearch = searchClients > 0
+		info = &merged
+	}
+	return info, expiresAt
+}
+
 // GetAvailableModelInfos returns cloned metadata for all currently available models.
 func (r *ModelRegistry) GetAvailableModelInfos() []*ModelInfo {
 	now := r.now()
@@ -1803,12 +1853,10 @@ func (r *ModelRegistry) GetAvailableModelInfos() []*ModelInfo {
 	defer r.mutex.RUnlock()
 
 	result := make([]*ModelInfo, 0, len(r.models))
-	for _, registration := range r.models {
-		available, _ := modelRegistrationAvailability(registration, now)
-		if !available || registration == nil || registration.Info == nil {
-			continue
+	for id, registration := range r.models {
+		if info, _ := r.availableModelInfoLocked(id, registration, now); info != nil {
+			result = append(result, cloneModelInfo(info))
 		}
-		result = append(result, cloneModelInfo(registration.Info))
 	}
 	sort.Slice(result, func(i, j int) bool {
 		return strings.TrimSpace(result[i].ID) < strings.TrimSpace(result[j].ID)
@@ -1820,16 +1868,12 @@ func (r *ModelRegistry) buildAvailableModelsLocked(handlerType string, now time.
 	models := make([]map[string]any, 0, len(r.models))
 	var expiresAt time.Time
 
-	for _, registration := range r.models {
-		available, registrationExpiresAt := modelRegistrationAvailability(registration, now)
+	for id, registration := range r.models {
+		info, registrationExpiresAt := r.availableModelInfoLocked(id, registration, now)
 		if !registrationExpiresAt.IsZero() && (expiresAt.IsZero() || registrationExpiresAt.Before(expiresAt)) {
 			expiresAt = registrationExpiresAt
 		}
-		if !available || registration == nil {
-			continue
-		}
-
-		model := r.convertModelToMap(registration.Info, handlerType)
+		model := r.convertModelToMap(info, handlerType)
 		if model != nil {
 			models = append(models, model)
 		}
