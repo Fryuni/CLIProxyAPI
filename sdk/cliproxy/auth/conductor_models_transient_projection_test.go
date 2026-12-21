@@ -534,8 +534,14 @@ func TestModelDiscoveryRejectsUnavailableOfferingsUntilRetry(t *testing.T) {
 	retry := now.Add(time.Hour)
 	m := NewManager(nil, nil, nil)
 	reg := registry.GetGlobalRegistry()
-	auth := &Auth{ID: t.Name(), Provider: "codex", Status: StatusError, Unavailable: true,
-		NextRetryAfter: retry}
+	auth := &Auth{
+		ID:             t.Name(),
+		Provider:       "codex",
+		Status:         StatusError,
+		Unavailable:    true,
+		NextRetryAfter: retry,
+		Quota:          QuotaState{Exceeded: true, Reason: "quota", NextRecoverAt: now.Add(time.Minute)},
+	}
 	model := t.Name() + "-model"
 	reg.RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: model}})
 	t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
