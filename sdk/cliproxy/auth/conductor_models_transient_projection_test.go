@@ -222,6 +222,17 @@ func TestManager_ClientModelProjection_OpenEndedAuthGatesStayUnbounded(t *testin
 			},
 		},
 		{
+			name: "disabled_model_under_credential_quota",
+			auth: &Auth{
+				ModelStates: map[string]*ModelState{
+					"grok-4.7": {
+						Quota:                 QuotaState{Exceeded: true, Reason: "credential_quota", NextRecoverAt: transientUntil},
+						credentialQuotaShadow: &ModelState{Status: StatusDisabled},
+					},
+				},
+			},
+		},
+		{
 			name: "disabled_model_state_with_transient_deadline",
 			auth: &Auth{
 				ID:       "model-disabled-with-transient",
@@ -555,5 +566,52 @@ func TestModelDiscoveryRejectsUnavailableOfferingsUntilRetry(t *testing.T) {
 		if listed := openAIListedModelSet(reg.GetAvailableModels("openai"))[model]; listed != (status == http.StatusServiceUnavailable) {
 			t.Errorf("HTTP %d during cooldown, listed = %v", status, listed)
 		}
+	}
+}
+
+func TestModelDiscoveryPreservesRejectionsDuringCredentialQuota(t *testing.T) {
+	withQuotaCooldownEnabled(t)
+	m := NewManager(nil, nil, nil)
+	reg := registry.GetGlobalRegistry()
+	models := []string{"discovery-denied", "discovery-challenge", "discovery-unsupported", "discovery-billing", "discovery-sibling"}
+	auth := registerIssue7731Auth(t, m, t.Name(), "codex", "test-token", models)
+	retry := time.Minute
+	for i, failure := range []*Error{
+		{HTTPStatus: http.StatusForbidden, Message: "permission denied"},
+		{HTTPStatus: http.StatusForbidden, Message: "cloudflare challenge required"},
+		{HTTPStatus: http.StatusNotFound, Message: "model not supported"},
+		{HTTPStatus: http.StatusPaymentRequired, Message: "payment required"},
+	} {
+		m.MarkResult(t.Context(), Result{AuthID: auth.ID, Provider: auth.Provider, Model: models[i], Error: failure, RetryAfter: &retry})
+	}
+	check := func() {
+		t.Helper()
+		listed := openAIListedModelSet(reg.GetAvailableModels("openai"))
+		for _, model := range models {
+			want := model != "discovery-denied" && model != "discovery-unsupported"
+			if listed[model] != want {
+				t.Errorf("%s listed = %v", model, listed[model])
+			}
+		}
+	}
+	check()
+	before, _ := m.GetByID(auth.ID)
+	quota := quotaResult(auth.ID, "discovery-sibling")
+	quota.CredentialScope = true
+	quota.RetryAfter = new(time.Hour)
+	m.MarkResult(t.Context(), quota)
+	check()
+	after, _ := m.GetByID(auth.ID)
+	model := "discovery-unsupported"
+	until := before.ModelStates[model].NextRetryAfter
+	if !after.Quota.NextRecoverAt.After(until) {
+		t.Fatal("expected credential quota to outlast model rejection")
+	}
+	proj := m.clientModelProjectionForAuth(after, model, time.Now())
+	if !proj.HiddenUntil.Equal(until) || !proj.SuspendUntil.Equal(after.Quota.NextRecoverAt) {
+		t.Fatalf("discovery and routing deadlines = %v, %v, want %v, %v", proj.HiddenUntil, proj.SuspendUntil, until, after.Quota.NextRecoverAt)
+	}
+	if blocked, _, _ := isAuthBlockedForModel(after, model, until); !blocked {
+		t.Fatal("routing resumed before credential quota recovery")
 	}
 }

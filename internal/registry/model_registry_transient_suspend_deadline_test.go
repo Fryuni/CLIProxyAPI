@@ -192,3 +192,33 @@ func TestModelRegistry_ShortQuotaDeadlineRecoversWithDisabledBackup(t *testing.T
 		t.Fatalf("GetModelCount(grok-4.7) after c1 quota recovery = %d, want 1", got)
 	}
 }
+
+func TestModelDiscoveryResumesBeforeCredentialQuotaExpires(t *testing.T) {
+	now := time.Now()
+	r := newTestModelRegistry()
+	r.nowFunc = func() time.Time { return now }
+	r.RegisterClient("account", "codex", []*ModelInfo{{ID: "model"}})
+	retry := now.Add(time.Minute)
+	quota := now.Add(time.Hour)
+	proj := ClientModelProjection{
+		ModelID: "model", Suspended: true, SuspendReason: "credential_quota",
+		SuspendUntil: quota, QuotaExceeded: true, HiddenUntil: retry,
+	}
+	if !r.ApplyClientModelProjections("account", r.ClientRegistrationEpoch("account"), 1, []ClientModelProjection{proj}) {
+		t.Fatal("projection rejected")
+	}
+	if listedIDs(r.GetAvailableModels("openai"))["model"] || len(r.GetAvailableModelsByProvider("codex")) != 0 {
+		t.Fatal("model rejection hidden by longer credential quota")
+	}
+	now = retry
+	if !listedIDs(r.GetAvailableModels("openai"))["model"] || len(r.GetAvailableModelsByProvider("codex")) != 1 {
+		t.Fatal("model missing after rejection expired")
+	}
+	if r.GetModelCount("model") != 0 {
+		t.Fatal("model became routable before quota recovery")
+	}
+	now = quota
+	if r.GetModelCount("model") != 1 {
+		t.Fatal("model still blocked after quota recovery")
+	}
+}

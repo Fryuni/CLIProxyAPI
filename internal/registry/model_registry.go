@@ -185,9 +185,13 @@ type ModelRegistration struct {
 	Providers map[string]int
 	// SuspendedClients tracks temporarily disabled clients keyed by client ID
 	SuspendedClients map[string]string
-	// SuspendedClientDeadlines records optional expiry deadlines for suspended clients.
-	// Clients without an entry (or with a zero deadline) stay suspended until resumed.
-	SuspendedClientDeadlines map[string]time.Time
+	// Clients without a scheduling deadline stay suspended until resumed.
+	SuspendedClientDeadlines map[string]clientDeadlines
+}
+
+type clientDeadlines struct {
+	suspendUntil time.Time
+	hiddenUntil  time.Time
 }
 
 // ModelRegistryHook provides optional callbacks for external integrations to track model list changes.
@@ -893,7 +897,7 @@ func (r *ModelRegistry) addModelRegistration(modelID, provider string, model *Mo
 			existing.SuspendedClients = make(map[string]string)
 		}
 		if existing.SuspendedClientDeadlines == nil {
-			existing.SuspendedClientDeadlines = make(map[string]time.Time)
+			existing.SuspendedClientDeadlines = make(map[string]clientDeadlines)
 		}
 		if existing.InfoByProvider == nil {
 			existing.InfoByProvider = make(map[string]*ModelInfo)
@@ -918,7 +922,7 @@ func (r *ModelRegistry) addModelRegistration(modelID, provider string, model *Mo
 		LastUpdated:              now,
 		QuotaExceededClients:     make(map[string]*time.Time),
 		SuspendedClients:         make(map[string]string),
-		SuspendedClientDeadlines: make(map[string]time.Time),
+		SuspendedClientDeadlines: make(map[string]clientDeadlines),
 	}
 	if provider != "" {
 		registration.Providers = map[string]int{provider: 1}
@@ -1169,7 +1173,9 @@ type ClientModelProjection struct {
 	SuspendReason string
 	// SuspendUntil optionally bounds the suspension in time. Once it passes,
 	// the client counts as available again without requiring re-projection.
-	SuspendUntil  time.Time
+	SuspendUntil time.Time
+	// HiddenUntil lets discovery resume before a longer scheduling cooldown ends.
+	HiddenUntil   time.Time
 	QuotaExceeded bool
 }
 
@@ -1258,20 +1264,16 @@ func (r *ModelRegistry) ApplyClientModelProjections(clientID string, epoch uint6
 				registration.SuspendedClients = make(map[string]string)
 			}
 			if registration.SuspendedClientDeadlines == nil {
-				registration.SuspendedClientDeadlines = make(map[string]time.Time)
+				registration.SuspendedClientDeadlines = make(map[string]clientDeadlines)
 			}
-			deadlineChanged := false
-			if currentDeadline, ok := registration.SuspendedClientDeadlines[clientID]; ok {
-				deadlineChanged = !proj.SuspendUntil.Equal(currentDeadline)
-			} else {
-				deadlineChanged = !proj.SuspendUntil.IsZero()
-			}
+			current := registration.SuspendedClientDeadlines[clientID]
+			deadlineChanged := !proj.SuspendUntil.Equal(current.suspendUntil) || !proj.HiddenUntil.Equal(current.hiddenUntil)
 			if currentReason, ok := registration.SuspendedClients[clientID]; !ok || currentReason != proj.SuspendReason || deadlineChanged {
 				registration.SuspendedClients[clientID] = proj.SuspendReason
-				if proj.SuspendUntil.IsZero() {
+				if proj.SuspendUntil.IsZero() && proj.HiddenUntil.IsZero() {
 					delete(registration.SuspendedClientDeadlines, clientID)
 				} else {
-					registration.SuspendedClientDeadlines[clientID] = proj.SuspendUntil
+					registration.SuspendedClientDeadlines[clientID] = clientDeadlines{proj.SuspendUntil, proj.HiddenUntil}
 				}
 				registration.LastUpdated = now
 				changed = true
@@ -1720,14 +1722,25 @@ func clientOffersModel(registration *ModelRegistration, clientID string, now tim
 	if !active {
 		return true, deadline
 	}
-	switch strings.ToLower(reason) {
-	case "quota", "credential_quota":
+	if hidden := registration.SuspendedClientDeadlines[clientID].hiddenUntil; !hidden.IsZero() {
+		if now.Before(hidden) {
+			return false, hidden
+		}
 		return true, deadline
-	case "disabled", "unauthorized", "invalid_grant", "model_not_supported", "not_found":
-		return false, deadline
-	default:
-		return !deadline.IsZero(), deadline
 	}
+	if strings.EqualFold(reason, "quota") || strings.EqualFold(reason, "credential_quota") {
+		return true, deadline
+	}
+	return !deadline.IsZero() && !IsModelRejection(reason), deadline
+}
+
+// IsModelRejection reports whether a suspension indicates lost access to the model.
+func IsModelRejection(reason string) bool {
+	switch strings.ToLower(reason) {
+	case "disabled", "unauthorized", "forbidden", "invalid_grant", "model_not_supported", "not_found":
+		return true
+	}
+	return false
 }
 
 func clientSuspensionActive(registration *ModelRegistration, clientID string, now time.Time) (string, time.Time, bool) {
@@ -1738,7 +1751,7 @@ func clientSuspensionActive(registration *ModelRegistration, clientID string, no
 	if !ok {
 		return "", time.Time{}, false
 	}
-	if deadline, hasDeadline := registration.SuspendedClientDeadlines[clientID]; hasDeadline && !deadline.IsZero() {
+	if deadline := registration.SuspendedClientDeadlines[clientID].suspendUntil; !deadline.IsZero() {
 		if !now.Before(deadline) {
 			return "", time.Time{}, false
 		}
@@ -1752,7 +1765,7 @@ func clientQuotaRecoveryAt(registration *ModelRegistration, clientID string, quo
 		return time.Time{}, false
 	}
 	recoveryAt := quotaTime.Add(modelQuotaExceededWindow)
-	if deadline, hasDeadline := registration.SuspendedClientDeadlines[clientID]; hasDeadline && !deadline.IsZero() && deadline.Before(recoveryAt) {
+	if deadline := registration.SuspendedClientDeadlines[clientID].suspendUntil; !deadline.IsZero() && deadline.Before(recoveryAt) {
 		recoveryAt = deadline
 	}
 	return recoveryAt, true
@@ -2212,8 +2225,8 @@ func (r *ModelRegistry) CleanupExpiredQuotas() {
 				log.Debugf("Cleaned up expired quota tracking for model %s, client %s", modelID, clientID)
 			}
 		}
-		for clientID, deadline := range registration.SuspendedClientDeadlines {
-			if !deadline.IsZero() && !now.Before(deadline) {
+		for clientID, deadlines := range registration.SuspendedClientDeadlines {
+			if !deadlines.suspendUntil.IsZero() && !now.Before(deadlines.suspendUntil) {
 				delete(registration.SuspendedClientDeadlines, clientID)
 				delete(registration.SuspendedClients, clientID)
 				invalidated = true

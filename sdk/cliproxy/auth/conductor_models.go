@@ -318,6 +318,9 @@ func registrySuspensionReason(message string, quota QuotaState, lastErr *Error, 
 	}
 	if quota.Reason == "" && lastErr != nil {
 		if reason := cooldownErrorReason(lastErr); reason != "unknown" {
+			if reason == "payment_required" && statusCodeFromResult(lastErr) == http.StatusForbidden && !isCreditBalanceTooLowResultError(lastErr) {
+				return "forbidden"
+			}
 			return reason
 		}
 	}
@@ -343,7 +346,11 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 
 	state := existingModelState(auth, targetKey)
 	authDisabled := auth.Disabled || auth.Status == StatusDisabled
-	stateDisabled := state != nil && state.Status == StatusDisabled
+	ownState := state
+	if state != nil && state.credentialQuotaShadow != nil {
+		ownState = state.credentialQuotaShadow
+	}
+	stateDisabled := state != nil && (state.Status == StatusDisabled || ownState.Status == StatusDisabled)
 	terminalUnauthorized := hasUnauthorizedAuthFailure(auth)
 	openEnded := authDisabled || stateDisabled || terminalUnauthorized
 	isSuspended := openEnded
@@ -417,7 +424,7 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 	}
 
 	var suspendReason string
-	var suspendUntil time.Time
+	var suspendUntil, hiddenUntil time.Time
 	if isSuspended {
 		switch {
 		case authDisabled || stateDisabled:
@@ -426,6 +433,14 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 			suspendReason = "unauthorized"
 		case stateSuspended:
 			suspendReason = registrySuspensionReason(state.StatusMessage, state.Quota, state.LastError, stateUntil)
+			// A sibling's credential quota can outlast this model's own rejection.
+			ownReason := suspendReason
+			if ownState != state {
+				ownReason = registrySuspensionReason(ownState.StatusMessage, ownState.Quota, ownState.LastError, ownState.NextRetryAfter)
+			}
+			if registry.IsModelRejection(ownReason) && ownState.NextRetryAfter.After(now) {
+				hiddenUntil = ownState.NextRetryAfter
+			}
 			suspendUntil = stateUntil
 			credQuotaOpenEnded := credQuotaSuspended && credQuotaUntil.IsZero()
 			credQuotaDominates := false
@@ -466,6 +481,7 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 		Suspended:     isSuspended,
 		SuspendReason: suspendReason,
 		SuspendUntil:  suspendUntil,
+		HiddenUntil:   hiddenUntil,
 		QuotaExceeded: isQuotaExceeded,
 	}
 }
