@@ -3617,7 +3617,7 @@ func mergeModelState(target, source *ModelState) *ModelState {
 		AccountEventAt: laterTime(target.AccountEventAt, source.AccountEventAt),
 		LastObservedAt: laterTime(target.LastObservedAt, source.LastObservedAt),
 		QuotaResetAt:   laterTime(target.QuotaResetAt, source.QuotaResetAt),
-		NonQuota:       newestFailure(target.NonQuota, source.NonQuota),
+		NonQuota:       mergeFailureObservations(target.NonQuota, source.NonQuota),
 	}
 	merged.Quota = mergeQuotaObservation(merged.Quota, fallback.Quota)
 	merged.Quota = mergeQuotaObservation(merged.Quota, preferred.Quota)

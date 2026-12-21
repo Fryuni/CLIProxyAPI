@@ -35,11 +35,16 @@ func laterTime(a, b time.Time) time.Time {
 	return a
 }
 
-func newestFailure(a, b *ModelFailureObservation) *ModelFailureObservation {
+func mergeFailureObservations(a, b *ModelFailureObservation) *ModelFailureObservation {
 	if a == nil || (b != nil && b.At.After(a.At)) {
-		return b
+		a, b = b, a
 	}
-	return a
+	// A newer peer failure may have been recorded without seeing the rejection.
+	merged := a.clone()
+	if b != nil {
+		merged.RejectionUntil = laterTime(merged.RejectionUntil, b.RejectionUntil)
+	}
+	return merged
 }
 
 func (s *ModelState) recordNonQuotaFailure(at time.Time, force bool, deadline time.Time) {

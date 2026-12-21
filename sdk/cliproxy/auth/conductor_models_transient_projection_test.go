@@ -634,11 +634,21 @@ func TestModelDiscoveryPreservesRejectionsDuringQuota(t *testing.T) {
 	}
 }
 
+func checkModelDiscovery(t *testing.T, model string, listed bool, routable int) {
+	t.Helper()
+	reg := registry.GetGlobalRegistry()
+	if got := openAIListedModelSet(reg.GetAvailableModels("openai"))[model]; got != listed {
+		t.Errorf("listed = %v, want %v", got, listed)
+	}
+	if got := reg.GetModelCount(model); got != routable {
+		t.Errorf("routable clients = %d, want %d", got, routable)
+	}
+}
+
 func TestModelDiscoveryRejectionUsesOwnRetryAfter(t *testing.T) {
 	withQuotaCooldownEnabled(t)
 	synctest.Test(t, func(t *testing.T) {
 		m := NewManager(nil, nil, nil)
-		reg := registry.GetGlobalRegistry()
 		model := t.Name()
 		auth := registerIssue7731Auth(t, m, model, "codex", "test-token", []string{model})
 		fail := func(status int, message string, retry time.Duration) {
@@ -647,32 +657,70 @@ func TestModelDiscoveryRejectionUsesOwnRetryAfter(t *testing.T) {
 				Error: &Error{HTTPStatus: status, Message: message}, RetryAfter: &retry,
 			})
 		}
-		check := func(listed bool, routable int) {
-			t.Helper()
-			if got := openAIListedModelSet(reg.GetAvailableModels("openai"))[model]; got != listed {
-				t.Errorf("listed = %v, want %v", got, listed)
-			}
-			if got := reg.GetModelCount(model); got != routable {
-				t.Errorf("routable clients = %d, want %d", got, routable)
-			}
-		}
 
 		fail(http.StatusServiceUnavailable, "temporary", 10*time.Minute)
-		check(true, 0)
+		checkModelDiscovery(t, model, true, 0)
 		fail(http.StatusNotFound, "model not supported", time.Minute)
-		check(false, 0)
+		checkModelDiscovery(t, model, false, 0)
 		fail(http.StatusTooManyRequests, "quota", time.Hour)
-		check(false, 0)
+		checkModelDiscovery(t, model, false, 0)
 		time.Sleep(time.Minute)
-		check(true, 0)
+		checkModelDiscovery(t, model, true, 0)
 		time.Sleep(59 * time.Minute)
-		check(true, 1)
+		checkModelDiscovery(t, model, true, 1)
 
 		// A later transient error must not erase a live rejection either.
 		fail(http.StatusNotFound, "model not supported", time.Minute)
 		fail(http.StatusServiceUnavailable, "temporary", 10*time.Minute)
-		check(false, 0)
+		checkModelDiscovery(t, model, false, 0)
 		time.Sleep(time.Minute)
-		check(true, 0)
+		checkModelDiscovery(t, model, true, 0)
 	})
+}
+
+func TestModelDiscoveryAfterPeerFailureMerge(t *testing.T) {
+	for _, rejectionFirst := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			model := t.Name()
+			report := func(status int, message string, retry time.Duration) *Auth {
+				node := &Auth{ID: model, Provider: "codex", Status: StatusActive}
+				ApplyCredentialFeedback(node, Result{
+					Model: model, ObservedAt: time.Now(), RetryAfter: &retry,
+					Error: &Error{HTTPStatus: status, Message: message},
+				}, time.Now(), CredentialResultPolicy{})
+				time.Sleep(time.Second)
+				return node
+			}
+			var shared, peer *Auth
+			if rejectionFirst {
+				shared = report(http.StatusNotFound, "model not supported", time.Minute)
+				peer = report(http.StatusServiceUnavailable, "temporary", 10*time.Minute)
+			} else {
+				shared = report(http.StatusServiceUnavailable, "temporary", 10*time.Minute)
+				peer = report(http.StatusNotFound, "model not supported", time.Minute)
+			}
+			retry, recoverAt := shared.ModelStates[model].NextRetryAfter, peer.ModelStates[model].NextRetryAfter
+			if !rejectionFirst {
+				retry, recoverAt = recoverAt, retry
+			}
+			if !MergeCredentialModelFeedback(shared, peer, time.Now(), false, false) {
+				t.Fatal("newer peer failure was ignored")
+			}
+			if shared.ModelStates[model].NonQuota.Error.HTTPStatus != peer.ModelStates[model].NonQuota.Error.HTTPStatus {
+				t.Fatal("merge lost the newer peer error")
+			}
+			reg := registry.GetGlobalRegistry()
+			reg.RegisterClient(shared.ID, shared.Provider, []*registry.ModelInfo{{ID: model}})
+			defer reg.UnregisterClient(shared.ID)
+			proj := NewManager(nil, nil, nil).clientModelProjectionForAuth(shared, model, time.Now())
+			if !reg.ApplyClientModelProjections(shared.ID, reg.ClientRegistrationEpoch(shared.ID), 1, []registry.ClientModelProjection{proj}) {
+				t.Fatal("peer projection rejected")
+			}
+			checkModelDiscovery(t, model, false, 0)
+			time.Sleep(time.Until(retry))
+			checkModelDiscovery(t, model, true, 0)
+			time.Sleep(time.Until(recoverAt))
+			checkModelDiscovery(t, model, true, 1)
+		})
+	}
 }
