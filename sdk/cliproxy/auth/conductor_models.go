@@ -438,8 +438,14 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 			if ownState != state {
 				ownReason = registrySuspensionReason(ownState.StatusMessage, ownState.Quota, ownState.LastError, ownState.NextRetryAfter)
 			}
-			if registry.IsModelRejection(ownReason) && ownState.NextRetryAfter.After(now) {
-				hiddenUntil = ownState.NextRetryAfter
+			// A later model-scoped 429 also preserves the preceding failure separately.
+			ownUntil := ownState.NextRetryAfter
+			if failure := ownState.NonQuota; ownReason == "quota" && failure != nil && ownState.nonQuotaCooldownUntil.After(now) {
+				ownUntil = ownState.nonQuotaCooldownUntil
+				ownReason = registrySuspensionReason("", QuotaState{}, failure.Error, ownUntil)
+			}
+			if registry.IsModelRejection(ownReason) && ownUntil.After(now) {
+				hiddenUntil = ownUntil
 			}
 			suspendUntil = stateUntil
 			credQuotaOpenEnded := credQuotaSuspended && credQuotaUntil.IsZero()

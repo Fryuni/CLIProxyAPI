@@ -569,7 +569,7 @@ func TestModelDiscoveryRejectsUnavailableOfferingsUntilRetry(t *testing.T) {
 	}
 }
 
-func TestModelDiscoveryPreservesRejectionsDuringCredentialQuota(t *testing.T) {
+func TestModelDiscoveryPreservesRejectionsDuringQuota(t *testing.T) {
 	withQuotaCooldownEnabled(t)
 	m := NewManager(nil, nil, nil)
 	reg := registry.GetGlobalRegistry()
@@ -596,6 +596,23 @@ func TestModelDiscoveryPreservesRejectionsDuringCredentialQuota(t *testing.T) {
 	}
 	check()
 	before, _ := m.GetByID(auth.ID)
+	denied := "discovery-denied"
+	modelQuota := quotaResult(auth.ID, denied)
+	modelQuota.RetryAfter = new(time.Hour)
+	m.MarkResult(t.Context(), modelQuota)
+	check()
+	current, _ := m.GetByID(auth.ID)
+	rejectionEnd := before.ModelStates[denied].NextRetryAfter
+	quotaEnd := current.ModelStates[denied].Quota.NextRecoverAt
+	during := m.clientModelProjectionForAuth(current, denied, time.Now())
+	if !during.HiddenUntil.Equal(rejectionEnd) || !during.SuspendUntil.Equal(quotaEnd) || !quotaEnd.After(rejectionEnd) {
+		t.Fatalf("same-model quota lost rejection or retry deadline: %+v", during)
+	}
+	atRetry := m.clientModelProjectionForAuth(current, denied, rejectionEnd)
+	if !atRetry.HiddenUntil.IsZero() || !atRetry.SuspendUntil.Equal(quotaEnd) || atRetry.SuspendReason != "quota" {
+		t.Fatalf("expected only the model quota after rejection expires: %+v", atRetry)
+	}
+
 	quota := quotaResult(auth.ID, "discovery-sibling")
 	quota.CredentialScope = true
 	quota.RetryAfter = new(time.Hour)
