@@ -327,6 +327,26 @@ func registrySuspensionReason(message string, quota QuotaState, lastErr *Error, 
 	return cooldownReason(message, quota, lastErr)
 }
 
+func modelRejectionDeadline(state *ModelState, reason string, now time.Time) time.Time {
+	if failure := state.NonQuota; failure != nil && !failure.RejectionUntil.IsZero() {
+		// An expired deadline overrides a rejection label retained by a longer cooldown.
+		if failure.RejectionUntil.After(now) || registry.IsModelRejection(reason) {
+			return failure.RejectionUntil
+		}
+		return time.Time{}
+	}
+	// Older snapshots only recorded the combined retry deadline.
+	if failure := state.NonQuota; failure != nil && state.nonQuotaCooldownUntil.After(now) {
+		if registry.IsModelRejection(registrySuspensionReason("", QuotaState{}, failure.Error, state.nonQuotaCooldownUntil)) {
+			return state.nonQuotaCooldownUntil
+		}
+	}
+	if state.NextRetryAfter.After(now) && registry.IsModelRejection(registrySuspensionReason(state.StatusMessage, state.Quota, state.LastError, state.NextRetryAfter)) {
+		return state.NextRetryAfter
+	}
+	return time.Time{}
+}
+
 func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, now time.Time) registry.ClientModelProjection {
 	targetModel := strings.TrimSpace(routeModel)
 	if targetModel == "" {
@@ -433,20 +453,7 @@ func (m *Manager) clientModelProjectionForAuth(auth *Auth, routeModel string, no
 			suspendReason = "unauthorized"
 		case stateSuspended:
 			suspendReason = registrySuspensionReason(state.StatusMessage, state.Quota, state.LastError, stateUntil)
-			// A sibling's credential quota can outlast this model's own rejection.
-			ownReason := suspendReason
-			if ownState != state {
-				ownReason = registrySuspensionReason(ownState.StatusMessage, ownState.Quota, ownState.LastError, ownState.NextRetryAfter)
-			}
-			// A later model-scoped 429 also preserves the preceding failure separately.
-			ownUntil := ownState.NextRetryAfter
-			if failure := ownState.NonQuota; ownReason == "quota" && failure != nil && ownState.nonQuotaCooldownUntil.After(now) {
-				ownUntil = ownState.nonQuotaCooldownUntil
-				ownReason = registrySuspensionReason("", QuotaState{}, failure.Error, ownUntil)
-			}
-			if registry.IsModelRejection(ownReason) && ownUntil.After(now) {
-				hiddenUntil = ownUntil
-			}
+			hiddenUntil = modelRejectionDeadline(ownState, suspendReason, now)
 			suspendUntil = stateUntil
 			credQuotaOpenEnded := credQuotaSuspended && credQuotaUntil.IsZero()
 			credQuotaDominates := false

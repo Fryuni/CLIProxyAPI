@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
@@ -631,4 +632,47 @@ func TestModelDiscoveryPreservesRejectionsDuringQuota(t *testing.T) {
 	if blocked, _, _ := isAuthBlockedForModel(after, model, until); !blocked {
 		t.Fatal("routing resumed before credential quota recovery")
 	}
+}
+
+func TestModelDiscoveryRejectionUsesOwnRetryAfter(t *testing.T) {
+	withQuotaCooldownEnabled(t)
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager(nil, nil, nil)
+		reg := registry.GetGlobalRegistry()
+		model := t.Name()
+		auth := registerIssue7731Auth(t, m, model, "codex", "test-token", []string{model})
+		fail := func(status int, message string, retry time.Duration) {
+			m.MarkResult(t.Context(), Result{
+				AuthID: auth.ID, Provider: auth.Provider, Model: model,
+				Error: &Error{HTTPStatus: status, Message: message}, RetryAfter: &retry,
+			})
+		}
+		check := func(listed bool, routable int) {
+			t.Helper()
+			if got := openAIListedModelSet(reg.GetAvailableModels("openai"))[model]; got != listed {
+				t.Errorf("listed = %v, want %v", got, listed)
+			}
+			if got := reg.GetModelCount(model); got != routable {
+				t.Errorf("routable clients = %d, want %d", got, routable)
+			}
+		}
+
+		fail(http.StatusServiceUnavailable, "temporary", 10*time.Minute)
+		check(true, 0)
+		fail(http.StatusNotFound, "model not supported", time.Minute)
+		check(false, 0)
+		fail(http.StatusTooManyRequests, "quota", time.Hour)
+		check(false, 0)
+		time.Sleep(time.Minute)
+		check(true, 0)
+		time.Sleep(59 * time.Minute)
+		check(true, 1)
+
+		// A later transient error must not erase a live rejection either.
+		fail(http.StatusNotFound, "model not supported", time.Minute)
+		fail(http.StatusServiceUnavailable, "temporary", 10*time.Minute)
+		check(false, 0)
+		time.Sleep(time.Minute)
+		check(true, 0)
+	})
 }
