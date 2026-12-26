@@ -1690,6 +1690,7 @@ func (r *ModelRegistry) IsModelQuotaExceededForClient(clientID, modelID string) 
 }
 
 // GetAvailableModels returns all models that have at least one available client
+// in deterministic model ID order.
 // Parameters:
 //   - handlerType: The handler type to filter models for (e.g., "openai", "claude", "gemini")
 //
@@ -1723,6 +1724,10 @@ func (r *ModelRegistry) GetAvailableModels(handlerType string) []map[string]any 
 	return models
 }
 
+func isQuotaSuspension(reason string) bool {
+	return strings.EqualFold(reason, "quota") || strings.EqualFold(reason, "credential_quota")
+}
+
 // A cooldown limits scheduling, but the client still offers the model.
 // Open-ended suspensions such as disablement or lost authorization remove it.
 func clientOffersModel(registration *ModelRegistration, clientID string, now time.Time) (bool, time.Time) {
@@ -1736,7 +1741,7 @@ func clientOffersModel(registration *ModelRegistration, clientID string, now tim
 		}
 		return true, deadline
 	}
-	if strings.EqualFold(reason, "quota") || strings.EqualFold(reason, "credential_quota") {
+	if isQuotaSuspension(reason) {
 		return true, deadline
 	}
 	return !deadline.IsZero() && !IsModelRejection(reason), deadline
@@ -1846,6 +1851,13 @@ func (r *ModelRegistry) availableModelInfoLocked(id string, reg *ModelRegistrati
 	return info, expiresAt
 }
 
+// AvailableModelCatalogEntry pairs a cloned available model definition with the
+// provider keys currently serving it in availability order.
+type AvailableModelCatalogEntry struct {
+	Info      *ModelInfo
+	Providers []string
+}
+
 // GetAvailableModelInfos returns cloned metadata for all currently available models.
 func (r *ModelRegistry) GetAvailableModelInfos() []*ModelInfo {
 	now := r.now()
@@ -1864,16 +1876,283 @@ func (r *ModelRegistry) GetAvailableModelInfos() []*ModelInfo {
 	return result
 }
 
+// Plugin catalogs report routing availability, while public discovery lists enabled offerings.
+func pluginModelAvailability(registration *ModelRegistration, now time.Time) (bool, time.Time) {
+	if registration == nil {
+		return false, time.Time{}
+	}
+
+	availableClients := registration.Count
+	expiredClients := 0
+	var expiresAt time.Time
+	for clientID, quotaTime := range registration.QuotaExceededClients {
+		recoveryAt, ok := clientQuotaRecoveryAt(registration, clientID, quotaTime)
+		if !ok {
+			continue
+		}
+		if now.Before(recoveryAt) {
+			expiredClients++
+			if expiresAt.IsZero() || recoveryAt.Before(expiresAt) {
+				expiresAt = recoveryAt
+			}
+		}
+	}
+
+	cooldownSuspended := 0
+	otherSuspended := 0
+	quotaAndSuspended := 0
+	if registration.SuspendedClients != nil {
+		for clientID := range registration.SuspendedClients {
+			reason, deadline, active := clientSuspensionActive(registration, clientID, now)
+			if !active {
+				continue
+			}
+			if !deadline.IsZero() && (expiresAt.IsZero() || deadline.Before(expiresAt)) {
+				expiresAt = deadline
+			}
+			if recoveryAt, ok := clientQuotaRecoveryAt(registration, clientID, registration.QuotaExceededClients[clientID]); ok && now.Before(recoveryAt) {
+				quotaAndSuspended++
+			}
+			if isQuotaSuspension(reason) {
+				cooldownSuspended++
+				continue
+			}
+			otherSuspended++
+		}
+	}
+
+	// A quota cooldown can mark the same client both quota-exceeded and
+	// suspended. Count that unavailable client only once.
+	effectiveClients := availableClients - expiredClients - cooldownSuspended - otherSuspended + quotaAndSuspended
+	if effectiveClients < 0 {
+		effectiveClients = 0
+	}
+
+	available := effectiveClients > 0 || (availableClients > 0 && (expiredClients > 0 || cooldownSuspended > 0) && otherSuspended == 0)
+	return available, expiresAt
+}
+
+// GetAvailableModelCatalog returns cloned metadata and available providers for all
+// currently available models in deterministic model ID order.
+func (r *ModelRegistry) GetAvailableModelCatalog() []AvailableModelCatalogEntry {
+	if r == nil {
+		return nil
+	}
+	now := r.now()
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+
+	result := make([]AvailableModelCatalogEntry, 0, len(r.models))
+	for _, registration := range r.models {
+		available, _ := pluginModelAvailability(registration, now)
+		if !available || registration == nil || registration.Info == nil {
+			continue
+		}
+		result = append(result, AvailableModelCatalogEntry{
+			Info:      cloneModelInfo(registration.Info),
+			Providers: r.availableProvidersForRegistrationLocked(registration, now),
+		})
+	}
+	sort.Slice(result, func(i, j int) bool {
+		leftTrim := strings.TrimSpace(result[i].Info.ID)
+		rightTrim := strings.TrimSpace(result[j].Info.ID)
+		if leftTrim != rightTrim {
+			return leftTrim < rightTrim
+		}
+		return result[i].Info.ID < result[j].Info.ID
+	})
+	return result
+}
+
+// GetAvailableModelCatalogByProvider returns cloned metadata for all currently
+// published models that are also available on the specified provider, using
+// deterministic provider-scoped metadata (InfoByProvider with fallback to Info)
+// in deterministic model ID order.
+func (r *ModelRegistry) GetAvailableModelCatalogByProvider(provider string) []AvailableModelCatalogEntry {
+	if r == nil {
+		return nil
+	}
+	provider = strings.ToLower(strings.TrimSpace(provider))
+	if provider == "" {
+		return r.GetAvailableModelCatalog()
+	}
+	now := r.now()
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+
+	result := make([]AvailableModelCatalogEntry, 0, len(r.models))
+	for _, registration := range r.models {
+		available, _ := pluginModelAvailability(registration, now)
+		if !available || registration == nil || registration.Info == nil {
+			continue
+		}
+		providers := r.availableProvidersForRegistrationLocked(registration, now)
+		if !slices.Contains(providers, provider) {
+			continue
+		}
+		info := registration.Info
+		if registration.InfoByProvider != nil && registration.InfoByProvider[provider] != nil {
+			info = registration.InfoByProvider[provider]
+		}
+		result = append(result, AvailableModelCatalogEntry{
+			Info:      cloneModelInfo(info),
+			Providers: []string{provider},
+		})
+	}
+	sort.Slice(result, func(i, j int) bool {
+		leftTrim := strings.TrimSpace(result[i].Info.ID)
+		rightTrim := strings.TrimSpace(result[j].Info.ID)
+		if leftTrim != rightTrim {
+			return leftTrim < rightTrim
+		}
+		return result[i].Info.ID < result[j].Info.ID
+	})
+	return result
+}
+
+func (r *ModelRegistry) availableProvidersForRegistrationLocked(registration *ModelRegistration, now time.Time) []string {
+	if registration == nil || len(registration.Providers) == 0 {
+		return nil
+	}
+
+	var expiredByProvider map[string]int
+	if len(registration.QuotaExceededClients) > 0 {
+		expiredByProvider = make(map[string]int)
+		for clientID, quotaTime := range registration.QuotaExceededClients {
+			if clientID == "" {
+				continue
+			}
+			provider, okProvider := r.clientProviders[clientID]
+			if !okProvider || provider == "" {
+				continue
+			}
+			if recoveryAt, okRecovery := clientQuotaRecoveryAt(registration, clientID, quotaTime); okRecovery && now.Before(recoveryAt) {
+				expiredByProvider[provider]++
+			}
+		}
+	}
+
+	var cooldownByProvider map[string]int
+	var otherByProvider map[string]int
+	var quotaAndSuspendedByProvider map[string]int
+	if len(registration.SuspendedClients) > 0 {
+		cooldownByProvider = make(map[string]int)
+		otherByProvider = make(map[string]int)
+		quotaAndSuspendedByProvider = make(map[string]int)
+		for clientID := range registration.SuspendedClients {
+			if clientID == "" {
+				continue
+			}
+			provider, okProvider := r.clientProviders[clientID]
+			if !okProvider || provider == "" {
+				continue
+			}
+			reason, _, active := clientSuspensionActive(registration, clientID, now)
+			if !active {
+				continue
+			}
+			if recoveryAt, okRecovery := clientQuotaRecoveryAt(registration, clientID, registration.QuotaExceededClients[clientID]); okRecovery && now.Before(recoveryAt) {
+				quotaAndSuspendedByProvider[provider]++
+			}
+			if isQuotaSuspension(reason) {
+				cooldownByProvider[provider]++
+				continue
+			}
+			otherByProvider[provider]++
+		}
+	}
+
+	type providerAvailability struct {
+		name      string
+		effective int
+		count     int
+	}
+	providers := make([]providerAvailability, 0, len(registration.Providers))
+	for name, count := range registration.Providers {
+		if name == "" || count <= 0 {
+			continue
+		}
+		expired := expiredByProvider[name]
+		cooldown := cooldownByProvider[name]
+		other := otherByProvider[name]
+		both := quotaAndSuspendedByProvider[name]
+		effective := count - expired - cooldown - other + both
+		if effective < 0 {
+			effective = 0
+		}
+		if effective > 0 || ((expired > 0 || cooldown > 0) && other == 0) {
+			providers = append(providers, providerAvailability{
+				name:      name,
+				effective: effective,
+				count:     count,
+			})
+		}
+	}
+	if len(providers) == 0 {
+		return nil
+	}
+
+	sort.Slice(providers, func(i, j int) bool {
+		if providers[i].effective != providers[j].effective {
+			return providers[i].effective > providers[j].effective
+		}
+		if providers[i].count != providers[j].count {
+			return providers[i].count > providers[j].count
+		}
+		return providers[i].name < providers[j].name
+	})
+
+	result := make([]string, 0, len(providers))
+	for _, item := range providers {
+		result = append(result, item.name)
+	}
+	return result
+}
+
 func (r *ModelRegistry) buildAvailableModelsLocked(handlerType string, now time.Time) ([]map[string]any, time.Time) {
-	models := make([]map[string]any, 0, len(r.models))
+	type availableModelEntry struct {
+		key  string
+		id   string
+		info *ModelInfo
+	}
+	entries := make([]availableModelEntry, 0, len(r.models))
 	var expiresAt time.Time
 
-	for id, registration := range r.models {
-		info, registrationExpiresAt := r.availableModelInfoLocked(id, registration, now)
+	for modelID, registration := range r.models {
+		info, registrationExpiresAt := r.availableModelInfoLocked(modelID, registration, now)
 		if !registrationExpiresAt.IsZero() && (expiresAt.IsZero() || registrationExpiresAt.Before(expiresAt)) {
 			expiresAt = registrationExpiresAt
 		}
-		model := r.convertModelToMap(info, handlerType)
+		if info == nil {
+			continue
+		}
+
+		id := info.ID
+		if id == "" {
+			id = modelID
+		}
+		entries = append(entries, availableModelEntry{
+			key:  modelID,
+			id:   id,
+			info: info,
+		})
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		leftTrim := strings.TrimSpace(entries[i].id)
+		rightTrim := strings.TrimSpace(entries[j].id)
+		if leftTrim != rightTrim {
+			return leftTrim < rightTrim
+		}
+		if entries[i].id != entries[j].id {
+			return entries[i].id < entries[j].id
+		}
+		return entries[i].key < entries[j].key
+	})
+
+	models := make([]map[string]any, 0, len(entries))
+	for _, entry := range entries {
+		model := r.convertModelToMap(entry.info, handlerType)
 		if model != nil {
 			models = append(models, model)
 		}

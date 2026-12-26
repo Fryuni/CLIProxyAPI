@@ -50,6 +50,7 @@ The retry branch's final tree `5ac127ac` exactly equals its main squash `0c7dd79
 - [ADR-0038: Sync upstream 60c4f9a7 while keeping the fork delta](0038-sync-upstream-60c4f9a7.md)
 - [ADR-0040: Sync upstream 4bcc50d0 while keeping the fork delta](0040-sync-upstream-4bcc50d0.md)
 - [ADR-0041: List models with an enabled upstream offering](0041-discover-enabled-model-offerings.md)
+- [ADR-0042: Sync upstream 41c5a700 while keeping the fork delta](0042-sync-upstream-41c5a700.md)
 
 The runtime tree at the pinned fork main differs from its last shared upstream baseline only in CI, the retry/auth-selection changes and their tests, and the historical future-work document. The local tracker and ADR files are documentation additions made after that tree.
 
